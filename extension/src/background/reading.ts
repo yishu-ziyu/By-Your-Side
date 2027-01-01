@@ -10,10 +10,13 @@ import { readingBusy, type ReadingRecord } from '../shared/reading-state.js';
 import type { PttVoice } from './ptt-capsule.js';
 import { READING_VOICE, type ReadingVoiceMessage } from '../shared/ptt.js';
 
-import { TraceRecorder } from '../../../shared/run-trace-core.js';
+import { detectTrafficSource, TraceRecorder, type TraceSink } from '../../../shared/run-trace-core.js';
+import { watchSelfUse } from '../shared/self-use.js';
 import { createTraceSink } from '../shared/trace-store.js';
 
 const STORE = 'readingRecords';
+
+const DIAGNOSTICS_MAX = 64;
 
 const ROUTE_WAIT_MS = 12_000;
 
@@ -78,26 +81,49 @@ type Dependencies = {
   voice: PttVoice;
   act: (conversationId: string, text: string, context: PageContext) => Promise<boolean>;
   stopTask: (conversationId: string) => void;
+  traceSink?: (sessionName: string) => TraceSink;
 };
+
+function createSelfUseReader(): () => boolean {
+  if (typeof chrome !== 'undefined' && typeof chrome.storage?.local?.get === 'function' && typeof chrome.storage?.onChanged?.addListener === 'function') {
+    return watchSelfUse();
+  }
+  return () => false;
+}
 
 export function installReading(deps: Dependencies) {
   const records = new Map<string, ReadingRecord>();
-  const diagnostics = new Map<string, { requestId: string; trace: TraceRecorder; terminal: string; displayed: boolean }>();
-  const beginDiagnostic = (record: ReadingRecord) => {
-    if (!record.requestId) return;
-    const trace = new TraceRecorder(createTraceSink);
+  const isSelfUse = createSelfUseReader();
+  const readingTrafficSource = () => (isSelfUse() ? 'automation' as const : detectTrafficSource());
+  // WHY: key diagnostics by requestId with an immutable per-selection selectionId so rapid consecutive selections on the same threadId never overwrite or cross-contaminate logs.
+  const diagnostics = new Map<string, { requestId: string; selectionId: string; threadId: string; trace: TraceRecorder; terminal: string; displayed: boolean }>();
+  const pruneThreadDiagnostics = (threadId: string) => {
+    for (const [id, entry] of diagnostics) if (entry.threadId === threadId) diagnostics.delete(id);
+  };
+  const beginDiagnostic = (record: ReadingRecord): string | undefined => {
+    if (!record.requestId) return undefined;
+    const selectionId = crypto.randomUUID();
+    if (diagnostics.size >= DIAGNOSTICS_MAX) {
+      const oldestKey = diagnostics.keys().next().value;
+      if (oldestKey !== undefined) diagnostics.delete(oldestKey);
+    }
+    const trace = new TraceRecorder(deps.traceSink ?? createTraceSink, { trafficSource: readingTrafficSource });
     trace.setRun(record.requestId);
-    diagnostics.set(record.threadId, { requestId: record.requestId, trace, terminal: '', displayed: false });
-    trace.record('reading_start', { requestId: record.requestId, threadId: record.threadId, transcript: record });
+    diagnostics.set(record.requestId, { requestId: record.requestId, selectionId, threadId: record.threadId, trace, terminal: '', displayed: false });
+    trace.record('reading_start', { selectionId, requestId: record.requestId, threadId: record.threadId, transcript: record });
+    return selectionId;
   };
   const finishDiagnostic = (record: ReadingRecord) => {
-    const diagnostic = diagnostics.get(record.threadId), turn = record.turns.at(-1);
-    if (!diagnostic || diagnostic.requestId !== record.requestId || !turn || readingBusy(record)) return;
+    const requestId = record.requestId;
+    const diagnostic = requestId ? diagnostics.get(requestId) : undefined;
+    const turn = record.turns.at(-1);
+    if (!diagnostic || diagnostic.threadId !== record.threadId || !turn || readingBusy(record)) return;
     const key = JSON.stringify(turn);
     if (diagnostic.terminal === key) return;
     diagnostic.terminal = key;
     diagnostic.trace.record('reading_result', {
-      requestId: record.requestId,
+      selectionId: diagnostic.selectionId,
+      requestId,
       threadId: record.threadId,
       ...(turn.failureStage ? { failureStage: turn.failureStage } : {}),
       turn,
@@ -413,7 +439,7 @@ export function installReading(deps: Dependencies) {
 
     if (adopted) { clearTimeout(adopted.timer); adopted.decide('reading'); prefetched = null; } else cancelPrefetch();
     record.requestId = adopted?.requestId ?? crypto.randomUUID();
-    beginDiagnostic(record);
+    const selectionId = beginDiagnostic(record);
     hush();
 
     if (spoken) speaking = {threadId: record.threadId, requestId: record.requestId, said: 0, busy: false};
@@ -421,7 +447,7 @@ export function installReading(deps: Dependencies) {
     const issued = record.requestId;
     const connected = adopted || !deps.ready || await deps.ready();
     // WHY: a stop or navigation during cold start must take precedence over a delayed request.
-    if (records.get(record.threadId) !== record || record.requestId !== issued || !readingBusy(record)) return {ok: true, record};
+    if (records.get(record.threadId) !== record || record.requestId !== issued || !readingBusy(record)) return {ok: true, record, ...(selectionId ? {selectionId} : {})};
     if (!adopted && (!connected || !deps.send({type: 'reading_request', requestId: record.requestId, transcript: record, conversationId: record.modelConversationId}))) {
       hush(record.threadId);
       Object.assign(turn, {state: 'error', answer: retry && last ? last.answer : '', error: '未连接到助手。内容已保留，连接恢复后可重试。', failureStage: 'disconnected' as const});
@@ -430,9 +456,9 @@ export function installReading(deps: Dependencies) {
     publish(record);
 
     if (adopted?.latest) apply(record, adopted.latest);
-    await diagnostics.get(record.threadId)?.trace.flush();
+    await diagnostics.get(issued)?.trace.flush();
 
-    return {ok: true, record};
+    return {ok: true, record, ...(selectionId ? {selectionId} : {})};
   };
 
   const documentKey = (sender: chrome.runtime.MessageSender) => sender.documentId ? `document:${sender.documentId}` : `url:${sender.url}`;
@@ -483,7 +509,7 @@ export function installReading(deps: Dependencies) {
             if (!oldest) throw new Error('打开的阅读卡太多了。先关掉一张。');
             finishOpening(oldest);
             records.delete(oldest.threadId);
-            diagnostics.delete(oldest.threadId);
+            pruneThreadDiagnostics(oldest.threadId);
           }
 
           record = {threadId: crypto.randomUUID(), source, turns: [], documentKey: documentKey(sender), modelConversationId: deps.selected(), updatedAt: Date.now()};
@@ -503,13 +529,15 @@ export function installReading(deps: Dependencies) {
  return {ok: true, record}; }
 
       if (raw.type === 'reading_rendered') {
-        const diagnostic = diagnostics.get(record.threadId);
-        if (diagnostic && diagnostic.requestId === raw.requestId && !diagnostic.displayed && !readingBusy(record)
+        const requestId = typeof raw.requestId === 'string' ? raw.requestId : '';
+        const diagnostic = requestId ? diagnostics.get(requestId) : undefined;
+        if (diagnostic && diagnostic.threadId === record.threadId && diagnostic.terminal !== '' && !diagnostic.displayed
           && typeof raw.text === 'string' && raw.text.length <= READING_ANSWER_LIMIT * 2) {
           diagnostic.displayed = true;
           const surface = raw.surface === 'card' || raw.surface === 'note' || raw.surface === 'translation' ? raw.surface : undefined;
           diagnostic.trace.record('reading_display', {
-            requestId: raw.requestId,
+            selectionId: diagnostic.selectionId,
+            requestId,
             threadId: record.threadId,
             ...(surface ? { surface } : {}),
             text: raw.text,
@@ -535,7 +563,7 @@ export function installReading(deps: Dependencies) {
 
   const dropTab = (tabId: number) => {
     opening.delete(tabId);
-    void ready.then(() => { for (const [key, r] of records) if (r.source.tabId === tabId) {if (!agentTurn(r)) stop(r); records.delete(key); diagnostics.delete(key);}
+    void ready.then(() => { for (const [key, r] of records) if (r.source.tabId === tabId) {if (!agentTurn(r)) stop(r); records.delete(key); pruneThreadDiagnostics(key);}
 
  persist(); });
   };

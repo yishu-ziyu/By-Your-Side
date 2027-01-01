@@ -75,7 +75,7 @@ Reply with ONLY JSON: {"lesson":{"problem":"...","fix":"..."}} or {"lesson":null
 
 type RunMessage = { role: string; content?: unknown; toolName?: string; isError?: boolean };
 
-const BROWSER_TOOLS = new Set(["page_translation", "read_element", "read_elements", "browser_run", "tabs", "navigate", "snapshot", "hover", "click", "double_click", "select_option", "upload_file", "arm_event", "wait_event", "accept_dialog", "dismiss_dialog", "download_url", "fill", "type_text", "press_key", "scroll", "fetch", "network", "video_captions", "js", "page_transform", "guide_step", "screenshot"]);
+const BROWSER_TOOLS = new Set(["page_translation", "read_element", "read_elements", "browser_run", "tabs", "navigate", "snapshot", "hover", "click", "double_click", "select_option", "upload_file", "arm_event", "wait_event", "accept_dialog", "dismiss_dialog", "download_url", "fill", "type_text", "press_key", "scroll", "fetch", "network", "video_captions", "video_keyframes", "js", "page_transform", "guide_step", "screenshot"]);
 const TYPED_KEYS = new Set(["value", "values", "text", "promptText", "replace"]);
 const TYPING_TOOLS = new Set(["fill", "type_text", "select_option", "accept_dialog"]);
 const VALUE = "«value»";

@@ -44,6 +44,7 @@ const READ_TOOLS = new Set([
   "get_active_tab",
   "network",
   "video_captions",
+  "video_keyframes",
   "screenshot",
   "observe_page",
   "consume_events",

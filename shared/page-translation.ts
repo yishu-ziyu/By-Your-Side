@@ -25,10 +25,27 @@ export interface TranslationReceipt {
   incompleteReason?: 'page-changing' | 'batch-limit' | 'model-output';
 }
 
-export interface TranslationScope { url: string; quotes: string[] }
+export type TranslationTargetHop = string | { childIndex: number; tail?: string };
+
+export type ResolvedTranslationTarget =
+  | { raw: string; kind: 'path'; hops: TranslationTargetHop[] }
+  | { raw: string; kind: 'ref'; n: number }
+  | { raw: string; kind: 'selector'; selector: string }
+  | { raw: string; kind: 'domops'; target: string };
+
+export interface TranslationScope {
+  url: string;
+  quotes?: string[];
+  targets?: string[];
+}
 
 function validateTranslationScope(scope: TranslationScope, action: TranslationCommand['action']): void {
-  if (action !== 'begin' || !scope || typeof scope.url !== 'string' || !URL.canParse(scope.url) || !Array.isArray(scope.quotes) || !scope.quotes.length || scope.quotes.length > 64 || scope.quotes.some(quote => typeof quote !== 'string' || !quote.trim() || quote.length > 12000)) throw new Error('限定翻译需要来源网址和每段原文。');
+  if (action !== 'begin' || !scope || typeof scope.url !== 'string' || !URL.canParse(scope.url)) throw new Error('限定翻译需要来源网址，以及目标元素或原文摘录。');
+  const { quotes, targets } = scope;
+  const badQuotes = quotes !== undefined && (!Array.isArray(quotes) || quotes.length > 64 || quotes.some(quote => typeof quote !== 'string' || !quote.trim() || quote.length > 12000));
+  const badTargets = targets !== undefined && (!Array.isArray(targets) || targets.length > 64 || targets.some(target => typeof target !== 'string' || !target.trim() || target.length > 500));
+
+  if (badQuotes || badTargets || (quotes?.length ?? 0) + (targets?.length ?? 0) === 0) throw new Error('限定翻译需要来源网址，以及目标元素或原文摘录。');
 }
 
 export interface TranslationCommand {

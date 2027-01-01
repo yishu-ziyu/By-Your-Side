@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { validateTranslationCommand, type TranslationScope } from "../../../../shared/page-translation.js";
 import { buttonPlaceInPage, commitOf } from "../../shared/commit-label.js";
 import { readNamesInPage } from "../../shared/control-names.js";
 import { isPayLabel, sendLabelKind } from "../../shared/mark-actions.js";
@@ -9,17 +10,27 @@ import { submitProbeInPage } from "./fill-typing.js";
 import { keyEffectInPage, payNamesNearInPage, unmarkedControlInPage } from "./key-effect-in-page.js";
 
 const quiet = { addListener() {}, removeListener() {} };
+let cdpHandler: ((method: string, params?: Record<string, unknown>) => unknown) | null = null;
+const detachListeners = new Set<(source: { tabId?: number }, reason: string) => void>();
 Object.assign(globalThis, { chrome: {
   runtime: { id: "ext-test-id", getURL: (path: string) => path, onConnect: quiet, onMessage: quiet },
   tabs: { get: async (id: number) => ({ id, url: "https://site.example/", windowId: 1 }), query: async () => [], onRemoved: quiet, onUpdated: quiet, onActivated: quiet },
   windows: { get: async () => ({ id: 1, focused: true }), onFocusChanged: quiet },
   storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: quiet },
   scripting: { executeScript: async ({ func, args = [] }: { func: (...args: unknown[]) => unknown; args?: unknown[] }) => [{ result: func(...args) }] },
-  debugger: { onEvent: quiet, onDetach: quiet },
+  debugger: {
+    attach: async () => {},
+    detach: async () => {},
+    getTargets: async () => [],
+    sendCommand: async (_target: unknown, method: string, params?: Record<string, unknown>) => cdpHandler ? cdpHandler(method, params) : {},
+    onEvent: quiet,
+    onDetach: { addListener: (fn: (source: { tabId?: number }, reason: string) => void) => detachListeners.add(fn), removeListener: (fn: (source: { tabId?: number }, reason: string) => void) => detachListeners.delete(fn) },
+  },
 }, location: { href: "https://site.example/now" } });
 
 const { pageTranslation } = await import("./page-translation.js");
 const { translationContext } = await import("../cursor-context.js");
+const { invalidateAxOnRouteChange, recordAxSnapshot } = await import("../axstate.js");
 
 const inline = { style: { display: "inline" } };
 const span = (...children: Array<FakeElement | string>) => h("span", inline, ...children);
@@ -293,3 +304,407 @@ test("a translation left behind by an earlier run of the extension stops clicks 
   await pageTranslation({ action: "restore", tabId: 1 }, "lead");
   assert.deepEqual([other.textContent, await translationContext(1)], ["Delete", undefined]);
 });
+
+async function runScopedTranslation(
+  scope: TranslationScope,
+  mode: "bilingual" | "translated",
+  wording: (text: string) => string,
+) {
+  Object.assign(globalThis, { __bysTranslation: undefined, __bysTranslationState: undefined });
+  let receipt = await pageTranslation({ action: "begin", tabId: 1, mode, scope }, "lead");
+  const documentToken = receipt.document;
+  let guard = 0;
+  while (receipt.remaining > 0 && ++guard <= 20) {
+    const collected = await pageTranslation({ action: "collect", tabId: 1, document: documentToken, maxBlocks: 8 }, "lead");
+    assert.ok(collected.blocks.length > 0, "expected blocks to collect while remaining > 0");
+    const translations = collected.blocks.flatMap(b => b.segments.map(({ id, text }) => ({ id, text: /\p{L}/u.test(text) ? wording(text) : text })));
+    receipt = await pageTranslation({ action: "apply", tabId: 1, document: documentToken, translations }, "lead");
+  }
+  assert.equal(receipt.remaining, 0);
+  return { receipt, restore: () => pageTranslation({ action: "restore", tabId: 1 }, "lead") };
+}
+
+function buildElevenChapterVideoPage() {
+  const chapters: ReadonlyArray<readonly [time: string | null, title: string, summary: string | null]> = [
+    ["0:00", "Intro", "Why RAG fails"],
+    ["0:42", "Setup", "Local index"],
+    ["1:18", "Chunking", "Split by topic"],
+    ["2:05", "Embeddings", "Dense vectors"],
+    ["3:10", "Retrieval", "Top-k recall"],
+    ["4:25", "Demo", "Live query"],
+    ["5:40", "Reranking", "Cross-encoder pass"],
+    ["6:55", "Hybrid", "BM25 plus dense"],
+    ["8:10", "Evaluation", "Recall and MRR"],
+    ["9:30", "Demo", null],
+    [null, "Outro", null],
+  ];
+  const rowStyle = { style: { display: "flex" } };
+  const chapterButtons = chapters.map(([time, title, summary], index) => {
+    const content = summary
+      ? h("div", {}, h("div", { "data-title": String(index) }, title), h("div", { "data-summary": String(index) }, summary))
+      : h("span", { ...inline, "data-title": String(index) }, title);
+    const children: FakeElement[] = time ? [content, h("span", { ...inline, "data-time": String(index) }, time)] : [content];
+    return h("button", { type: "button", ...rowStyle, "data-chapter": String(index) }, ...children);
+  });
+  const list = h("ol", { id: "chapter-list" }, ...chapterButtons.map(btn => h("li", {}, btn)));
+  const captionsBtn = h("button", { type: "button", id: "captions-btn" }, "Captions on");
+  const deleteBtn = h("button", { type: "button", id: "delete-btn" }, "Delete chapter");
+  const filterInput = h("input", { type: "text", id: "chapter-filter", value: "filter" });
+  const codeSample = h("pre", {}, h("code", { id: "chapter-code" }, "const rag = index();"));
+  const panel = h("section", { id: "chapters-panel" },
+    h("header", {}, h("h3", {}, "Chapters"), captionsBtn, deleteBtn),
+    filterInput,
+    codeSample,
+    list,
+  );
+  const articleHeadingIntro = h("h2", { id: "article-intro" }, "Intro");
+  const articleHeadingEval = h("h2", { id: "article-eval" }, "Evaluation");
+  const articleBody = h("p", { id: "article-body" }, "Main article prose stays untouched.");
+  const article = h("article", {}, articleHeadingIntro, articleHeadingEval, articleBody);
+  return { chapters, chapterButtons, list, panel, captionsBtn, deleteBtn, filterInput, codeSample, article, articleHeadingIntro, articleHeadingEval, articleBody };
+}
+
+for (const mode of ["bilingual", "translated"] as const) {
+  test(`${mode}: container @e12 translates all 11 short clickable chapters, skips controls/inputs/code, keeps clicks, and restores cleanly`, async () => {
+    const page = buildElevenChapterVideoPage();
+    installFakePage(h("body", {}, page.article, page.panel));
+    const beforePanelText = page.panel.textContent;
+    const beforeArticleText = page.article.textContent;
+    Object.assign(globalThis, { __sideagent: { refs: new Map<number, Element>([[12, page.panel as unknown as Element]]) } });
+
+    const { receipt, restore } = await runScopedTranslation(
+      { url: location.href, targets: ["@e12"] },
+      mode,
+      text => `译：${text}`,
+    );
+
+    // WHY: 1 panel heading + 11 chapter titles + 9 chapter summaries = 21 blocks.
+    assert.equal(receipt.translated, 21);
+    assert.equal(receipt.remaining, 0);
+    assert.equal(page.article.textContent, beforeArticleText);
+    assert.equal(page.article.querySelectorAll("[data-bys-translation]").length, 0);
+
+    for (let i = 0; i < page.chapters.length; i++) {
+      const [time, title, summary] = page.chapters[i]!;
+      const btn = page.chapterButtons[i]!;
+      assert.ok(btn.textContent.includes(`译：${title}`), `chapter ${i} title missing translation`);
+      if (summary) assert.ok(btn.textContent.includes(`译：${summary}`), `chapter ${i} summary missing translation`);
+      if (time) assert.equal(btn.querySelector(`[data-time="${i}"]`)?.textContent, time, `chapter ${i} timestamp mutated`);
+      if (mode === "bilingual") {
+        const outputs = btn.querySelectorAll('[data-bys-translation="true"]');
+        assert.equal(outputs.length, summary ? 2 : 1, `chapter ${i} bilingual output count`);
+        for (const out of outputs) assert.equal(out.closest("button"), btn, "translated line must stay clickable inside its chapter button");
+      }
+    }
+
+    assert.equal(page.captionsBtn.textContent, "Captions on");
+    assert.equal(page.deleteBtn.textContent, "Delete chapter");
+    assert.equal(page.codeSample.textContent, "const rag = index();");
+    assert.equal(page.filterInput.getAttribute("value"), "filter");
+
+    await restore();
+    assert.equal(page.panel.textContent, beforePanelText);
+    assert.equal(page.panel.querySelectorAll("[data-bys-translation]").length, 0);
+  });
+}
+
+test("single-element @ref and loc=css: translate duplicate short entries with zero conflict while keeping pure quotes backward compatible", async () => {
+  const dupA = h("p", { id: "dup-a" }, "Shared note.");
+  const dupB = h("p", { id: "dup-b" }, "Shared note.");
+  const dupC = h("p", { id: "dup-c" }, "Shared note.");
+  const ch1 = h("button", { type: "button", id: "only-chapter", style: { display: "flex" } },
+    h("div", {}, h("div", {}, "Intro"), h("div", {}, "First overview")),
+    h("span", inline, "0:00"),
+  );
+  const ch2 = h("button", { type: "button", id: "other-chapter", style: { display: "flex" } },
+    h("div", {}, h("div", {}, "Intro"), h("div", {}, "Second overview")),
+    h("span", inline, "2:00"),
+  );
+  installFakePage(h("body", {}, dupA, dupB, dupC, h("ol", {}, h("li", {}, ch1), h("li", {}, ch2))));
+  Object.assign(globalThis, { __sideagent: { refs: new Map<number, Element>([[15, dupB as unknown as Element], [16, ch1 as unknown as Element]]) } });
+
+  await assert.rejects(
+    pageTranslation({ action: "begin", tabId: 1, scope: { url: location.href, quotes: ["Shared note."] } }, "lead"),
+    /在页面上有 3 处/,
+  );
+
+  const singleP = await runScopedTranslation({ url: location.href, targets: ["@15"] }, "bilingual", text => `译：${text}`);
+  assert.equal(singleP.receipt.translated, 1);
+  assert.equal(dupA.textContent, "Shared note.");
+  assert.ok(dupB.textContent.includes("译：Shared note."));
+  assert.equal(dupC.textContent, "Shared note.");
+  await singleP.restore();
+
+  const singleCh = await runScopedTranslation({ url: location.href, targets: ["loc=css:#only-chapter"] }, "bilingual", text => `译：${text}`);
+  assert.equal(singleCh.receipt.translated, 2);
+  assert.ok(ch1.textContent.includes("译：Intro") && ch1.textContent.includes("译：First overview"));
+  assert.equal(ch2.textContent, "IntroSecond overview2:00");
+  await singleCh.restore();
+});
+
+test("clickable block/flex <a> and role=button chapter rows keep each chapter isolated and clickable", async () => {
+  const rowA = h("a", { href: "#t=0", style: { display: "flex" } }, span("Intro"), span("0:00"));
+  const rowB = h("a", { href: "#t=45", style: { display: "flex" } }, span("Setup"), span("0:45"));
+  const rowC = h("div", { role: "button", style: { display: "flex" } }, span("Retrieval"), span("1:30"));
+  const container = h("div", { id: "link-chapters" }, rowA, rowB, rowC);
+  installFakePage(h("body", {}, container));
+  Object.assign(globalThis, { __sideagent: { refs: new Map<number, Element>([[21, container as unknown as Element]]) } });
+
+  const { receipt, restore } = await runScopedTranslation({ url: location.href, targets: ["@21"] }, "bilingual", text => `译：${text}`);
+  assert.equal(receipt.translated, 3);
+  assert.equal(rowA.querySelectorAll('[data-bys-translation="true"]').length, 1);
+  assert.equal(rowB.querySelectorAll('[data-bys-translation="true"]').length, 1);
+  assert.equal(rowC.querySelectorAll('[data-bys-translation="true"]').length, 1);
+  assert.equal(rowA.querySelector('[data-bys-translation="true"]')?.closest("a"), rowA);
+  assert.equal(rowC.querySelector('[data-bys-translation="true"]')?.closest('[role="button"]'), rowC);
+  await restore();
+  assert.equal(container.querySelectorAll("[data-bys-translation]").length, 0);
+});
+
+test("sibling short chapter buttons are offered while toolbars, guarded controls, inputs, and mixed section controls stay skipped", async () => {
+  const rightTimed = h("ol", {},
+    h("li", {}, h("button", { type: "button", style: { display: "flex" } }, span("Intro"), span("0:00"))),
+    h("li", {}, h("button", { type: "button", style: { display: "flex" } }, span("Setup"), span("0:42"))),
+  );
+  const siblingTimed = h("ol", {},
+    h("li", {}, button("Intro"), span("0:00")),
+    h("li", {}, button("Chunking"), span("1:10")),
+  );
+  const toolbar = h("div", { role: "toolbar" }, button("Play"), button("Mute"), button("Captions on"));
+  const modalActions = h("div", {}, button("Cancel"), button("Save"));
+  const mixedSection = h("section", {},
+    h("h2", {}, button("How are the soundings corrected?")),
+    h("ul", {}, h("li", {}, link("/data", "Harbour notes"))),
+    h("div", {}, "Sidebar summary"),
+    button("Pay $20 now and keep the chart"),
+    button("Yes, delete my account permanently"),
+    button("Order of the soundings explained step by step"),
+    button("Captions on"),
+  );
+
+  const rightTexts = await offered(rightTimed);
+  assert.deepEqual(rightTexts, ["Intro", "Setup"]);
+  const siblingTexts = await offered(siblingTimed);
+  assert.deepEqual(siblingTexts, ["Intro", "Chunking"]);
+  assert.deepEqual(await offered(toolbar), []);
+  assert.deepEqual(await offered(modalActions), []);
+  const mixedTexts = await offered(mixedSection);
+  assert.ok(mixedTexts.includes("Order of the soundings explained step by step"));
+  assert.ok(!mixedTexts.includes("Captions on"));
+  assert.ok(!mixedTexts.includes("Pay $20 now and keep the chart"));
+
+  const guardedBtn = h("button", { type: "button", id: "pay-now" }, "Pay $20 now");
+  const codeEl = h("code", { id: "raw-code" }, "const x = 1;");
+  const inputEl = h("input", { type: "text", id: "raw-input", value: "hello" });
+  installFakePage(h("body", {}, guardedBtn, codeEl, inputEl));
+  Object.assign(globalThis, { __sideagent: { refs: new Map<number, Element>([[31, guardedBtn as unknown as Element], [32, codeEl as unknown as Element], [33, inputEl as unknown as Element]]) } });
+
+  await assert.rejects(pageTranslation({ action: "begin", tabId: 1, scope: { url: location.href, targets: ["@31"] } }, "lead"), /操作按钮/);
+  await assert.rejects(pageTranslation({ action: "begin", tabId: 1, scope: { url: location.href, targets: ["@32"] } }, "lead"), /输入框或代码区/);
+  await assert.rejects(pageTranslation({ action: "begin", tabId: 1, scope: { url: location.href, targets: ["@33"] } }, "lead"), /输入框或代码区/);
+});
+
+test("targets and quotes coexist cleanly, validate scope requirements, and resolve AX snapshot refs without DOM mutation", async (t) => {
+  t.after(() => {
+    cdpHandler = null;
+    invalidateAxOnRouteChange(1);
+    for (const listener of detachListeners) listener({ tabId: 1 }, "target_closed");
+  });
+
+  assert.doesNotThrow(() => validateTranslationCommand({ action: "begin", scope: { url: "https://site.example/now", quotes: ["Hello"] } }));
+  assert.doesNotThrow(() => validateTranslationCommand({ action: "begin", scope: { url: "https://site.example/now", targets: ["@e12"] } }));
+  assert.doesNotThrow(() => validateTranslationCommand({ action: "begin", scope: { url: "https://site.example/now", targets: ["@12"], quotes: ["Hello"] } }));
+  assert.throws(() => validateTranslationCommand({ action: "begin", scope: { url: "https://site.example/now" } }), /限定翻译/);
+  assert.throws(() => validateTranslationCommand({ action: "begin", scope: { url: "https://site.example/now", targets: [], quotes: [] } }), /限定翻译/);
+
+  const chBox = h("ol", { id: "ax-chapters" },
+    h("li", {}, h("button", { type: "button", style: { display: "flex" } }, span("Intro"), span("0:00"))),
+    h("li", {}, h("button", { type: "button", style: { display: "flex" } }, span("Wrap up"), span("3:20"))),
+  );
+  const dupOutside = h("h2", {}, "Intro");
+  const footnote = h("p", { id: "footnote" }, "Unique footnote paragraph.");
+  installFakePage(h("body", {}, dupOutside, chBox, footnote));
+
+  recordAxSnapshot(1, [42]);
+  cdpHandler = (method, params) => {
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame-main" } } };
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+    if (method === "DOM.resolveNode" && params?.backendNodeId === 42) return { object: { objectId: "obj-42" } };
+    if (method === "Runtime.callFunctionOn" && params?.objectId === "obj-42") return { result: { value: ["#ax-chapters"] } };
+    return {};
+  };
+
+  await assert.rejects(
+    pageTranslation({ action: "begin", tabId: 1, scope: { url: location.href, targets: ["@999"] } }, "lead"),
+    (err: unknown) => err instanceof Error && /已过期|不属于/.test(err.message) && (err as { executionFact?: string }).executionFact === "not_executed",
+  );
+
+  const { receipt, restore } = await runScopedTranslation(
+    { url: location.href, targets: ["@e42"], quotes: ["Intro", "Unique footnote paragraph."] },
+    "bilingual",
+    text => `译：${text}`,
+  );
+  assert.equal(receipt.translated, 3);
+  assert.ok(chBox.textContent.includes("译：Intro") && chBox.textContent.includes("译：Wrap up"));
+  assert.ok(footnote.textContent.includes("译：Unique footnote paragraph."));
+  assert.equal(dupOutside.textContent, "Intro");
+  await restore();
+});
+
+test("AX scoped target inside an open ShadowRoot collects, translates, and restores text cleanly", async (t) => {
+  t.after(() => {
+    cdpHandler = null;
+    invalidateAxOnRouteChange(1);
+    for (const listener of detachListeners) listener({ tabId: 1 }, "target_closed");
+  });
+
+  const shadowP = h("p", {}, "Shadow chapter overview inside open shadow root.");
+  const shadowList = h("div", { id: "shadow-chapters" }, shadowP);
+  const host = h("div", { id: "shadow-host" });
+  const fakeShadowRoot = Object.assign(h("shadow-root", {}, shadowList), { nodeType: 11, host });
+  for (const el of [shadowList, shadowP]) {
+    el.getRootNode = () => fakeShadowRoot as unknown as Document;
+  }
+  (host as unknown as { shadowRoot: unknown }).shadowRoot = fakeShadowRoot;
+  const lightOutside = h("p", {}, "Outside light DOM paragraph.");
+  installFakePage(h("body", {}, lightOutside, host));
+
+  recordAxSnapshot(1, [77]);
+  cdpHandler = (method, params) => {
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame-main" } } };
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 9 };
+    if (method === "DOM.resolveNode" && params?.backendNodeId === 77) return { object: { objectId: "obj-77" } };
+    if (method === "Runtime.callFunctionOn" && params?.objectId === "obj-77") {
+      return { result: { value: ["#shadow-host", { childIndex: 0 }] } };
+    }
+    return {};
+  };
+
+  const { receipt, restore } = await runScopedTranslation(
+    { url: location.href, targets: ["@e77"] },
+    "bilingual",
+    text => `译：${text}`,
+  );
+  assert.equal(receipt.translated, 1);
+  assert.ok(shadowP.textContent.includes("译：Shadow chapter overview inside open shadow root."));
+  assert.equal(lightOutside.textContent, "Outside light DOM paragraph.");
+  await restore();
+  assert.equal(shadowP.textContent, "Shadow chapter overview inside open shadow root.");
+});
+
+for (const mode of ["bilingual", "translated"] as const) {
+  test(`${mode}: targeting an inline element inside a larger paragraph translates only that inline subtree`, async () => {
+    const selected = h("span", { ...inline, id: "selected" }, "Translate this");
+    const paragraph = h("p", {}, selected, " BUT LEAVE THIS ALONE");
+    installFakePage(h("body", {}, paragraph));
+
+    const { receipt, restore } = await runScopedTranslation(
+      { url: location.href, targets: ["#selected"] },
+      mode,
+      text => `译：${text}`,
+    );
+    assert.equal(receipt.translated, 1);
+    assert.ok(selected.textContent.includes("译：Translate this"));
+    assert.equal(paragraph.textContent.includes("译： BUT LEAVE THIS ALONE"), false);
+    assert.ok(paragraph.textContent.includes("BUT LEAVE THIS ALONE"));
+    if (mode === "translated") {
+      assert.equal(selected.textContent, "译：Translate this");
+      assert.equal(paragraph.textContent, "译：Translate this BUT LEAVE THIS ALONE");
+    }
+    await restore();
+    assert.equal(paragraph.textContent, "Translate this BUT LEAVE THIS ALONE");
+  });
+}
+
+test("translated: narrowing scope onto an inline descendant of an already-translated paragraph preserves Original on restore", async () => {
+  const selected = h("span", { ...inline, id: "selected" }, "Original");
+  const paragraph = h("p", { id: "whole-p" }, selected, " outside");
+  installFakePage(h("body", {}, paragraph));
+
+  // WHY: first translate the full paragraph in translated-only mode, then narrow scope onto #selected without losing the true original text.
+  Object.assign(globalThis, { __bysTranslation: undefined, __bysTranslationState: undefined });
+  let receipt = await pageTranslation({ action: "begin", tabId: 1, mode: "translated" }, "lead");
+  const collected1 = await pageTranslation({ action: "collect", tabId: 1, document: receipt.document, maxBlocks: 8 }, "lead");
+  await pageTranslation({
+    action: "apply",
+    tabId: 1,
+    document: receipt.document,
+    translations: collected1.blocks.flatMap(b => b.segments.map(s => ({ id: s.id, text: `初译：${s.text}` }))),
+  }, "lead");
+  assert.equal(selected.textContent, "初译：Original");
+
+  receipt = await pageTranslation({ action: "begin", tabId: 1, mode: "translated", scope: { url: location.href, targets: ["#selected"] } }, "lead");
+  const collected2 = await pageTranslation({ action: "collect", tabId: 1, document: receipt.document, maxBlocks: 8 }, "lead");
+  assert.deepEqual(collected2.blocks.flatMap(b => b.segments.map(s => s.text)), ["Original"]);
+  await pageTranslation({
+    action: "apply",
+    tabId: 1,
+    document: receipt.document,
+    translations: collected2.blocks.flatMap(b => b.segments.map(s => ({ id: s.id, text: `精译：${s.text}` }))),
+  }, "lead");
+  assert.equal(selected.textContent, "精译：Original");
+  assert.equal(paragraph.textContent, "精译：Original outside");
+
+  await pageTranslation({ action: "restore", tabId: 1 }, "lead");
+  assert.equal(selected.textContent, "Original");
+  assert.equal(paragraph.textContent, "Original outside");
+});
+
+test("overlapping targets (#p and its descendant #s) normalize cleanly into a single non-competing block", async () => {
+  const inner = h("span", { ...inline, id: "s" }, "Inside");
+  const outer = h("p", { id: "p" }, inner, " outside");
+  installFakePage(h("body", {}, outer));
+
+  const { receipt, restore } = await runScopedTranslation(
+    { url: location.href, targets: ["#p", "#s"] },
+    "translated",
+    text => `译：${text}`,
+  );
+  assert.equal(receipt.remaining, 0);
+  assert.equal(receipt.translated, 1);
+  assert.equal(inner.textContent, "译：Inside");
+  assert.equal(outer.textContent, "译：Inside译： outside");
+  await restore();
+  assert.equal(outer.textContent, "Inside outside");
+});
+
+test("container with direct text alongside nested paragraph translates both distinct blocks without dropping the nested paragraph", async () => {
+  const nested = h("p", {}, "Important nested paragraph");
+  const box = h("div", { id: "selected" }, "Introduction", nested);
+  installFakePage(h("body", {}, box));
+
+  const { receipt, restore } = await runScopedTranslation(
+    { url: location.href, targets: ["#selected"] },
+    "bilingual",
+    text => `译：${text}`,
+  );
+  assert.equal(receipt.remaining, 0);
+  assert.equal(receipt.translated, 2);
+  assert.ok(box.textContent.includes("译：Introduction"));
+  assert.ok(nested.textContent.includes("译：Important nested paragraph"));
+  await restore();
+  assert.equal(box.textContent, "IntroductionImportant nested paragraph");
+});
+
+for (const mode of ["bilingual", "translated"] as const) {
+  test(`${mode}: inline target with direct text and nested paragraph binds cleanly across multiple paragraph groups`, async () => {
+    const desc = h("p", {}, "Article description");
+    const link = h("a", { ...inline, id: "selected", href: "/article" }, "Article title", desc);
+    const wrap = h("div", {}, link, " untouched sibling");
+    installFakePage(h("body", {}, wrap));
+
+    const { receipt, restore } = await runScopedTranslation(
+      { url: location.href, targets: ["#selected"] },
+      mode,
+      text => `译：${text}`,
+    );
+    assert.equal(receipt.remaining, 0);
+    assert.equal(receipt.translated, 2);
+    assert.ok(link.textContent.includes("译：Article title"));
+    assert.ok(desc.textContent.includes("译：Article description"));
+    assert.equal(wrap.textContent.includes("译： untouched sibling"), false);
+    assert.ok(wrap.textContent.includes("untouched sibling"));
+    await restore();
+    assert.equal(wrap.textContent, "Article titleArticle description untouched sibling");
+  });
+}

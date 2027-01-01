@@ -101,7 +101,7 @@ import { ASK_STORE, type PendingAsk } from "../shared/ask-selection.js";
 import { NUDGE_DRAFT_KEY } from "../shared/nudge.js";
 import { installProactiveCard } from "./proactive-card.js";
 import { acceptTeamStatus, emptyTeamRun, isRunId, observeRunStarted, type TeamRunState } from "../shared/team-run.js";
-import { setUiRunSource, uiEvent } from "./ui-trace.js";
+import { createAnswerSeenObserver, createUiRunTracker, setUiRunSource, setUiSelfUse, uiEvent } from "./ui-trace.js";
 import { watchSelfUse } from "../shared/self-use.js";
 import { mountMemoryDrawer } from "./memory-drawer.js";
 import { mountExperienceAsk } from "./experience-ask.js";
@@ -414,6 +414,59 @@ const statusDot = document.getElementById("status-dot") as HTMLElement;
 const statusText = document.getElementById("status-text")!;
 
 const messagesEl = document.getElementById("messages")!;
+
+const uiRunTracker = createUiRunTracker();
+let lastCompletedAssistant: { el: HTMLElement; runId: string | null } | null = null;
+const resolveUiRunId = (runId?: string | null): string | null => runId ?? uiRunTracker.activeRunId() ?? uiRunTracker.lastRunId();
+
+const answerSeen = createAnswerSeenObserver({
+  root: messagesEl,
+  isDocumentHidden: () => document.hidden,
+  onSeen: ({ runId, elapsedSinceDoneMs, deliveryId, kind }) => {
+    uiEvent("ui_answer_seen", {
+      elapsedSinceDoneMs,
+      ...(deliveryId ? { deliveryId } : {}),
+      ...(kind ? { kind } : {}),
+    }, runId);
+  },
+});
+
+function observeAnswerElement(el: HTMLElement, meta: { runId?: string | null; deliveryId?: string; kind?: string }): void {
+  if (isReplayingHistory()) return;
+  const runId = resolveUiRunId(meta.runId);
+  if (!runId) return;
+  answerSeen.observe(el, {
+    runId,
+    doneAt: Date.now(),
+    ...(meta.deliveryId ? { deliveryId: meta.deliveryId } : {}),
+    ...(meta.kind ? { kind: meta.kind } : {}),
+  });
+}
+
+function observeDeliveredAnswer(delivery: UserDelivery, el: HTMLElement): void {
+  if ((delivery.kind === "reply" || delivery.kind === "finding") && delivery.text.trim()) {
+    observeAnswerElement(el, { runId: delivery.runId, deliveryId: delivery.id, kind: delivery.kind });
+  }
+}
+
+function trackLiveRunEvent(ev: AgentUiEvent, runId?: string | null): void {
+  if (isReplayingHistory()) return;
+  if (ev.kind === "agent_start") {
+    lastCompletedAssistant = null;
+    uiRunTracker.onRunStart(runId ?? conversations.get(selectedConversationId)?.runId);
+  } else if (ev.kind === "tool_start") {
+    lastCompletedAssistant = null;
+  } else if (ev.kind === "agent_end") {
+    if (lastCompletedAssistant?.el.isConnected) {
+      observeAnswerElement(lastCompletedAssistant.el, { runId: lastCompletedAssistant.runId ?? runId, kind: "assistant" });
+    }
+    lastCompletedAssistant = null;
+    uiRunTracker.onRunEnd(runId);
+  } else if (ev.kind === "run_stopped") {
+    lastCompletedAssistant = null;
+    uiRunTracker.onRunEnd(runId);
+  }
+}
 
 const chapters = mountChapters(messagesEl, document.getElementById("messages-frame")!, () => { pinned = false; });
 
@@ -1254,7 +1307,10 @@ function upsertConversation(c: ConversationSummary): void {
   if (c.checkpoint || c.unread === false) completedConversations.delete(c.id);
   conversations.set(c.id, c);
 
-  if (c.id === selectedConversationId) noteRunStarted(c.runId);
+  if (c.id === selectedConversationId) {
+    noteRunStarted(c.runId);
+    uiRunTracker.syncConversation(c);
+  }
   syncMessageDeleteAvailability();
 }
 
@@ -1423,6 +1479,8 @@ function resetConversationRender(): void {
   citationRequestPending = false;
   updateStarterVisibility();
   const resumeRoot = document.getElementById("resume-entry-root");
+  answerSeen.clearPending();
+  lastCompletedAssistant = null;
   artifactCards.reset();
   messagesEl.replaceChildren();
 
@@ -1490,6 +1548,7 @@ function selectConversation(id: string, notify = true, replacedId?: string): voi
       currentDraftReady = true;
       updateStarterVisibility();
     } else void restoreDraft(id).catch(() => addMsg("msg error", "未能恢复这段会话的输入草稿。"));
+    uiRunTracker.onConversationSwitch(conversations.get(id));
   }
 
   renderConversations();
@@ -3281,6 +3340,7 @@ function renderTaskStrip(): void {
 function setSessionState(sessionId: string, state: AgentRunState): void {
   sessionRun.set(sessionId, state);
   const flags = panelLive(sessionRun.values(), teamView);
+  if (isLeadSession(sessionId)) uiRunTracker.onSessionState(state, flags.live, conversations.get(selectedConversationId)?.runId);
   const stopping = teamView?.phase === "draining";
   const previous = panelActivity;
   panelActivity = flags;
@@ -3924,6 +3984,9 @@ function interruptSketches(reason: "stop" | "error" | "offline" | "end", runId?:
 function closeBlocks(disconnected = false): void {
   if (currentAssistant && !sketchSnapshots.has(currentAssistant)) {
     const answer = currentAssistant;
+    if (!disconnected && !isReplayingHistory() && currentAssistantText.trim()) {
+      lastCompletedAssistant = { el: answer, runId: resolveUiRunId(streamRuns.get(answer)) };
+    }
     if (isSameReplayStaticRender(answer, currentAssistantText)) attachAnswerActions(answer);
     else revealText(answer, currentAssistantText, { render: renderFor(answer), live: !isReplayingHistory(), final: true, onProgress: scrollToEnd, after: () => attachAnswerActions(answer) });
   }
@@ -4592,7 +4655,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
         problems: ev.problems.length,
         documentVisible: !document.hidden,
         answerId: factCheckAnswerId(answer, ev),
-      }, runId ?? null);
+      }, resolveUiRunId(runId));
       break;
     }
     case "text_delta":
@@ -4778,6 +4841,8 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
     }
   }
 
+  trackLiveRunEvent(ev, runId);
+
   if (currentRun && runId && currentRun.root.dataset.runId !== runId) {
     currentRun.root.dataset.runId = runId;
     groupProcessReceipts();
@@ -4962,6 +5027,7 @@ function handleUserDelivery(delivery: UserDelivery): void {
     voiceUI.deliver?.(delivery);
 
     noteRunAnswer(delivery, answer);
+    observeDeliveredAnswer(delivery, answer);
     scrollToEnd();
 
     return;
@@ -4978,6 +5044,7 @@ function handleUserDelivery(delivery: UserDelivery): void {
   deliveredBubbles.set(delivery.id, bubble);
 
   noteRunAnswer(delivery, bubble);
+  observeDeliveredAnswer(delivery, bubble);
   scrollToEnd();
 }
 
@@ -6592,21 +6659,23 @@ inputEl.addEventListener("input", () => { if (inputEl.value.length === 1) send({
 
 window.addEventListener("pagehide", saveDraft);
 
-setUiRunSource(() => conversations.get(selectedConversationId)?.runId ?? null);
+setUiRunSource(() => uiRunTracker.activeRunId());
 
 const selfUseBanner = document.createElement("div");
 selfUseBanner.id = "self-use-banner";
 selfUseBanner.hidden = true;
 selfUseBanner.textContent = "模拟用户正在试用：这段时间不写记忆，也不记过往任务和浏览习惯";
 messagesEl.before(selfUseBanner);
-watchSelfUse(active => { selfUseBanner.hidden = !active; });
+watchSelfUse(active => { selfUseBanner.hidden = !active; setUiSelfUse(active); });
 const panelOpenedAt = Date.now();
 uiEvent("ui_panel_open");
 document.addEventListener("visibilitychange", () => {
+  answerSeen.onVisibilityChange(document.hidden);
   uiEvent(document.hidden ? "ui_panel_hidden" : "ui_panel_visible");
   if (!document.hidden) memoryInline.noteReopenedAsks();
 });
 window.addEventListener("pagehide", () => {
+  answerSeen.clearPending();
   clearSourceJump();
   memoryInline.asksUnanswered("panel_closed");
   uiEvent("ui_panel_close", { openMs: Date.now() - panelOpenedAt });

@@ -6,6 +6,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { registerBundledOAuthFlowLoaders } from "@earendil-works/pi-ai/auth/oauth/load";
 import type { ModelPort, ModelPortObserver } from "@sideagent/agent/browser-core";
+import { classifyAbortReason, type ModelAbortReason } from "../../../shared/run-trace-core.js";
 import { isPermanentModelError, isTransientModelError, permanentModelErrorKind, retryWhenBusy, type PermanentModelErrorKind } from "../../../shared/provider-busy.js";
 import { cleanReply, cleanReplyStream } from "./clean-reply.js";
 import { NO_MODEL_TEXT, isProviderBusyError, isQuotaError } from "../../../shared/user-facing.js";
@@ -594,19 +595,34 @@ function contextChars(context: Parameters<ModelPort["streamSimple"]>[1]): number
   return JSON.stringify(context, (_key, value: unknown) => value && typeof value === "object" && "type" in value && value.type === "image" ? undefined : value).length;
 }
 
-function reportCall(onCall: ModelPortObserver["onCall"], model: Model<Api>, context: Parameters<ModelPort["streamSimple"]>[1], options: object | undefined, startedAt: number, reply: AssistantMessage | null): void {
+type ModelCallRecord = Parameters<ModelPortObserver["onCall"]>[0];
+
+function optionSignal(options: object | undefined): AbortSignal | undefined {
+  if (!options || !("signal" in options)) return undefined;
+  const signal = (options as { signal?: unknown }).signal;
+  return signal instanceof AbortSignal ? signal : undefined;
+}
+
+function reportCall(onCall: ModelPortObserver["onCall"], model: Model<Api>, context: Parameters<ModelPort["streamSimple"]>[1], options: object | undefined, startedAt: number, reply: AssistantMessage | null, thrown?: unknown): void {
   try {
     const used = reply?.usage;
     // WHY: many providers report usage only in the last event, so a cut request shows zeros; writing them down as usage would hide real spend.
     const known = !!used && used.input + used.cacheRead + used.cacheWrite > 0;
-    onCall({
+    const signal = optionSignal(options);
+    const outcome: ModelCallRecord["outcome"] = reply
+      ? (reply.stopReason === "aborted" ? "aborted" : reply.stopReason === "error" ? "error" : "ok")
+      : (signal?.aborted ? "aborted" : "error");
+    const errorText = reply?.errorMessage ?? (thrown instanceof Error ? thrown.message : undefined);
+    const record: ModelCallRecord & { abortReason?: ModelAbortReason } = {
       job: options && "job" in options && typeof options.job === "string" ? options.job : "unlabelled",
       model: `${model.provider}/${model.id}`,
-      outcome: !reply || reply.stopReason === "error" ? "error" : reply.stopReason === "aborted" ? "aborted" : "ok",
+      outcome,
+      ...(outcome === "aborted" ? { abortReason: classifyAbortReason(signal, errorText) } : {}),
       ms: Date.now() - startedAt,
       usage: known ? { input: used.input, output: used.output, cacheRead: used.cacheRead, cacheWrite: used.cacheWrite } : null,
       ...(known ? {} : { inputChars: contextChars(context) }),
-    });
+    };
+    onCall(record);
   } catch {  }
 }
 
@@ -780,9 +796,11 @@ function createCoreModelPort(
     gatedCall(gate, model, queueOptions(options).purpose, options?.signal, async () => {
       const startedAt = Date.now();
       let reply: AssistantMessage | null = null;
+      let thrown: unknown;
 
       try { return reply = cleanReply(await runtime.models.completeSimple(model, context, withHeaders(model, options))); }
-      finally { reportCall(observer.onCall, model, context, options, startedAt, reply); }
+      catch (error) { thrown = error; throw error; }
+      finally { reportCall(observer.onCall, model, context, options, startedAt, reply, thrown); }
     }, observer.onWait);
 
   const stream = (model: Model<Api>, context: Parameters<ModelPort["streamSimple"]>[1], options: Parameters<ModelPort["streamSimple"]>[2], observer: ModelPortObserver) => {
@@ -796,7 +814,7 @@ function createCoreModelPort(
       },
       (error: unknown) => {
         recordPermanentError(model, error);
-        reportCall(observer.onCall, model, context, options, startedAt, null);
+        reportCall(observer.onCall, model, context, options, startedAt, null, error);
       },
     );
 

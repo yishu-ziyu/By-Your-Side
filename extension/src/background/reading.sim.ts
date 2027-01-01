@@ -163,3 +163,89 @@ test("划词阅读细分 failureStage（未连接/初始化/鉴权拒绝/流中�
   assert.equal(receipt.ok, true);
   t.mock.timers.tick(200);
 });
+
+test("连续划词各自携带独立 selectionId，按 requestId 关联且延迟回执不串台", async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "chrome", previous); else Reflect.deleteProperty(globalThis, "chrome"); });
+
+  let receive!: (raw: object, sender: object, respond: (data: { ok: boolean; selectionId?: string; record?: { threadId: string; requestId?: string } }) => void) => void;
+  const noop = { addListener() {} };
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      runtime: { id: "ext-sim", onMessage: { addListener(fn: typeof receive) { receive = fn; } } },
+      tabs: { onRemoved: noop, onUpdated: noop, sendMessage: async () => {} },
+      storage: { session: { get: async () => ({}), set: async () => {} } },
+      sidePanel: { open: async () => {} },
+    },
+  });
+
+  const traceLines: string[] = [];
+  const reading = installReading({
+    ready: async () => true,
+    selected: () => "cur",
+    send: () => true,
+    async act() { return false; },
+    async import() {},
+    select() {},
+    stopTask() {},
+    voice: { prepare() {}, hush() {}, speak() { return null; } },
+    traceSink: () => ({ prepare: async () => {}, append: async (line) => { traceLines.push(line); } }),
+  });
+
+  const send = (raw: object) => new Promise<{ ok: boolean; selectionId?: string; record?: { threadId: string; requestId?: string } }>(
+    (done) => receive(raw, { tab: { id: 19 }, frameId: 0, url: "https://example.com/article", documentId: "doc-sel" }, done),
+  );
+
+  const opened = await send({ type: "reading_open", source: { text: "First clause", surrounding: "First clause context", truncated: false } });
+  const threadId = opened.record!.threadId;
+
+  // WHY: issue request 1, finish it, then immediately issue request 2 on the SAME threadId BEFORE request 1's reading_rendered arrives.
+  const first = await send({ type: "reading_send", threadId, question: "翻译", depth: "fast" });
+  const req1 = first.record!.requestId!;
+  const sel1 = first.selectionId!;
+  assert.ok(sel1);
+  reading.receive({ type: "reading_event", threadId, requestId: req1, state: "done", text: "第一段译文" });
+  await new Promise((r) => setImmediate(r));
+
+  const second = await send({
+    type: "reading_send",
+    threadId,
+    question: "解释",
+    depth: "fast",
+    source: { text: "Second clause", surrounding: "Second clause context", truncated: false },
+  });
+  const req2 = second.record!.requestId!;
+  const sel2 = second.selectionId!;
+  assert.ok(sel2);
+  assert.notEqual(sel1, sel2, "连续两次划词必须生成不同的 selectionId");
+
+  // WHY: delayed reading_rendered for req1 arrives while req2 is still pending/busy — must still correlate to sel1/req1 without cross-talk.
+  const receipt1 = await send({ type: "reading_rendered", threadId, requestId: req1, surface: "translation", text: "第一段译文" });
+  assert.equal(receipt1.ok, true);
+
+  // WHY: req2 finishes with a failureStage — its reading_result must keep sel2 and failureStage.
+  reading.receive({ type: "reading_event", threadId, requestId: req2, state: "error", text: "", error: "失败", failureStage: "auth" });
+  await new Promise((r) => setImmediate(r));
+  const receipt2 = await send({ type: "reading_rendered", threadId, requestId: req2, surface: "card", text: "失败" });
+  assert.equal(receipt2.ok, true);
+  t.mock.timers.tick(200);
+
+  const parsed = traceLines.map((line) => JSON.parse(line) as {
+    type: string;
+    trafficSource?: string;
+    data: { selectionId?: string; requestId?: string; failureStage?: string; surface?: string };
+  });
+  const forReq1 = parsed.filter((row) => row.data.requestId === req1);
+  const forReq2 = parsed.filter((row) => row.data.requestId === req2);
+
+  assert.deepEqual(forReq1.map((row) => row.type), ["reading_start", "reading_result", "reading_display"]);
+  assert.ok(forReq1.every((row) => row.data.selectionId === sel1), "req1 全部事件必须绑定 sel1");
+  assert.equal(forReq1.find((row) => row.type === "reading_display")?.data.surface, "translation");
+
+  assert.deepEqual(forReq2.map((row) => row.type), ["reading_start", "reading_result", "reading_display"]);
+  assert.ok(forReq2.every((row) => row.data.selectionId === sel2), "req2 全部事件必须绑定 sel2");
+  assert.equal(forReq2.find((row) => row.type === "reading_result")?.data.failureStage, "auth");
+  assert.ok(parsed.every((row) => row.trafficSource === "user" || row.trafficSource === "automation"));
+});

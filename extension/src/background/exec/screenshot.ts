@@ -8,6 +8,37 @@ import { withTimeout } from "../timeout.js";
 
 type ScreenshotResult = ToolContract["screenshot"]["data"];
 
+export const SCROLL_SETTLE_MAX_MS = 350;
+const SCROLL_SETTLE_STEP_MS = 35;
+
+class ScrollDriftError extends Error {
+  constructor(readonly postViewport: ViewportMetrics & { documentId?: string }) {
+    super("截图期间视口变化（滚动位置改变），已丢弃本次截图，请重拍。");
+  }
+}
+
+async function waitForScrollSettle(
+  tabId: number,
+  initial: ViewportMetrics & { documentId?: string },
+  originalDocumentId?: string,
+): Promise<ViewportMetrics & { documentId?: string }> {
+  const deadline = Date.now() + SCROLL_SETTLE_MAX_MS;
+  let latest = initial;
+
+  while (true) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return latest;
+    await new Promise<void>(resolve => setTimeout(resolve, Math.min(SCROLL_SETTLE_STEP_MS, remaining)));
+    const next = await queryViewport(tabId);
+    if (originalDocumentId && next.documentId !== originalDocumentId) {
+      throw new Error("STALE_DOCUMENT: 截图期间文档被替换，已丢弃旧图，请重新观察。");
+    }
+    const stable = next.scrollX === latest.scrollX && next.scrollY === latest.scrollY;
+    latest = next;
+    if (stable) return latest;
+  }
+}
+
 async function curtain(tabId: number, hidden: boolean, beforeDispatch?: DispatchGuard, onDispatch?: () => void, keepMarks = false): Promise<void> {
   if (hidden) {
     await beforeDispatch?.();
@@ -294,12 +325,16 @@ async function buildResult(opts: {
     throw new Error("截图期间用户缩放或挪动了放大的画面，已丢弃本次截图，请重拍。");
   }
 
-  if (mismatch || (opts.scroll && (viewport.scrollX !== opts.scroll.x || viewport.scrollY !== opts.scroll.y))) {
-    throw new Error(`截图期间视口变化（${mismatch ?? "滚动位置改变"}），已丢弃本次截图，请重拍。`);
-  }
-
   if (opts.documentId && viewport.documentId !== opts.documentId) {
     throw new Error("STALE_DOCUMENT: 截图期间文档被替换，已丢弃旧图，请重新观察。");
+  }
+
+  if (mismatch) {
+    throw new Error(`截图期间视口变化（${mismatch}），已丢弃本次截图，请重拍。`);
+  }
+
+  if (opts.scroll && (viewport.scrollX !== opts.scroll.x || viewport.scrollY !== opts.scroll.y)) {
+    throw new ScrollDriftError(viewport);
   }
 
   const slack = opts.source === "visible-tab" ? (opts.density ?? 0) + 1 : 1;
@@ -431,38 +466,35 @@ export async function screenshot(
     clip = { x: 0, y: 0, width: fullBox.width, height: fullBox.height };
   }
 
-  const dpr = preViewport.devicePixelRatio;
+  const captureOnce = async (activeViewport: ViewportMetrics & { documentId?: string }): Promise<ScreenshotResult> => {
+    const dpr = activeViewport.devicePixelRatio;
+    let attemptScaleMode = scaleMode;
 
-  if (!dpr || !preViewport.cssWidth || !preViewport.cssHeight) {
-    if (clip) throw new Error("截图区域/DPR 无法核对，局部或全页截图未执行。");
-    scaleMode = "raw";
-  }
+    if (!dpr || !activeViewport.cssWidth || !activeViewport.cssHeight) {
+      if (clip) throw new Error("截图区域/DPR 无法核对，局部或全页截图未执行。");
+      attemptScaleMode = "raw";
+    }
 
-  const region = clip ?? (preViewport.cssWidth && preViewport.cssHeight ? shownRegion(preViewport) : undefined);
+    const region = clip ?? (activeViewport.cssWidth && activeViewport.cssHeight ? shownRegion(activeViewport) : undefined);
 
-  const clipScale =
-    clip?.scale !== undefined
-      ? clip.scale
-      : scaleMode === "css"
-        ? 1 / dpr
-        : 1;
+    const clipScale =
+      clip?.scale !== undefined
+        ? clip.scale
+        : attemptScaleMode === "css"
+          ? 1 / dpr
+          : 1;
 
-  const density = dpr > 0 ? dpr * clipScale : undefined;
-  const plan = region && density ? planCapture(preViewport, region, density, clipScale, zoomValue) : null;
+    const density = dpr > 0 ? dpr * clipScale : undefined;
+    const plan = region && density ? planCapture(activeViewport, region, density, clipScale, zoomValue) : null;
 
-  const cssWidth = region?.width ?? preViewport.cssWidth;
-  const cssHeight = region?.height ?? preViewport.cssHeight;
+    const cssWidth = region?.width ?? activeViewport.cssWidth;
+    const cssHeight = region?.height ?? activeViewport.cssHeight;
 
-  let dataUrl: string;
-  let source: ScreenshotResult["source"];
-  let curtainDispatched = false;
-  holdAttach(tab.id);
-
-  try {
-    await curtain(tab.id, true, beforeDispatch, () => { curtainDispatched = true; }, params.keepMarks === true);
+    let dataUrl: string;
+    let source: ScreenshotResult["source"];
 
     try {
-      const captured = await sendCommand<{ data?: string }>(tab.id, "Page.captureScreenshot", { format: "png", fromSurface: true, optimizeForSpeed: true, ...plan?.params }, undefined, 10_000);
+      const captured = await sendCommand<{ data?: string }>(tab.id!, "Page.captureScreenshot", { format: "png", fromSurface: true, optimizeForSpeed: true, ...plan?.params }, undefined, 10_000);
 
       if (!captured.data) throw new Error("Page.captureScreenshot 返回空数据");
       dataUrl = `data:image/png;base64,${captured.data}`;
@@ -473,20 +505,36 @@ export async function screenshot(
       if (clip || fullPage) throw new Error(`局部/全页截图失败（${oneLine(e)}）`);
       dataUrl = await visibleFallback(tab, e);
       source = "visible-tab";
-      scaleMode = "raw";
-    } finally {
-      await curtain(tab.id, false);
+      attemptScaleMode = "raw";
     }
 
     return await buildResult({
-      tabId: tab.id, dataUrl, source, preUrl: pre.url ?? "", preViewport,
+      tabId: tab.id!, dataUrl, source, preUrl: pre.url ?? "", preViewport: activeViewport,
       verifyForeground: source === "visible-tab", onScreen: source === "visible-tab" || plan?.onScreen === true, cssWidth, cssHeight,
-      fullPage: fullPage || undefined, clip: params.clip, scale: params.clip?.scale !== undefined ? undefined : scaleMode,
-      documentId: preViewport.documentId,
+      fullPage: fullPage || undefined, clip: params.clip, scale: params.clip?.scale !== undefined ? undefined : attemptScaleMode,
+      documentId: preViewport.documentId ?? activeViewport.documentId,
       origin: region ? { x: region.x, y: region.y } : undefined,
-      scroll: region ? { x: preViewport.scrollX, y: preViewport.scrollY } : undefined,
-      density: source === "visible-tab" ? (dpr * preViewport.pinch || undefined) : density,
+      scroll: region ? { x: activeViewport.scrollX, y: activeViewport.scrollY } : undefined,
+      density: source === "visible-tab" ? (dpr * activeViewport.pinch || undefined) : density,
     });
+  };
+
+  let curtainDispatched = false;
+  holdAttach(tab.id);
+
+  try {
+    await curtain(tab.id, true, beforeDispatch, () => { curtainDispatched = true; }, params.keepMarks === true);
+
+    try {
+      return await captureOnce(preViewport);
+    } catch (error) {
+      if (!(error instanceof ScrollDriftError)) throw error;
+      // WHY: 平滑滚动惯性未稳时会触发一次位移；内部短等 1–2 帧自稳（上限 350ms）后重采一次，仅二次仍变动才报错。
+      const settled = await waitForScrollSettle(tab.id, error.postViewport, preViewport.documentId);
+      return await captureOnce(settled);
+    } finally {
+      await curtain(tab.id, false);
+    }
   } catch (error) {
     if (curtainDispatched) throw Object.assign(error instanceof Error ? error : new Error(String(error)), {executionFact: "unknown"});
     throw error;

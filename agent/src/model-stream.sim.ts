@@ -15,6 +15,7 @@ import {
   streamThrough,
   type ModelHedgeRecord,
 } from "./model-stream.js";
+import { classifyAbortReason } from "../../shared/run-trace-core.js";
 
 const testModel = (provider: string, id: string): Model<Api> => ({
   id,
@@ -296,5 +297,122 @@ test("同队列已拥堵时禁止对同模型双发竞速（覆盖排队 onQueue
   t.mock.timers.tick(15_000);
   await busyDone;
   assert.equal(busyLaunches, 1, "isProviderBusy 为 true 时禁止双发竞速");
+  resetHedgeBackoff();
+});
+
+test("withFirstEventDeadline 细分中止原因（hedge_loser / timeout / user_cancel / superseded / error）", async (t) => {
+  resetHedgeBackoff();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const model = testModel("abort-reason-unit", "m1");
+
+  // WHY: 1. hedge_loser — winning attempt aborts the losing attempt with hedge_loser.
+  {
+    const signals: AbortSignal[] = [];
+    const streams: ReturnType<typeof createAssistantMessageEventStream>[] = [];
+    const stream = streamThrough(makeModels(model, (_m: unknown, _c: unknown, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal) signals.push(opts.signal);
+      const s = createAssistantMessageEventStream();
+      streams.push(s);
+      return s;
+    }), () => {}, undefined, undefined, 15_000, () => {}, undefined);
+
+    const out = stream(model, { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] } as never, {});
+    const done = out.result();
+    t.mock.timers.tick(8_000);
+    assert.equal(signals.length, 2);
+    streams[1]!.push({ type: "done", reason: "stop", message: okMessage(model, "hedge won") });
+    streams[1]!.end();
+    await done;
+    assert.equal(signals[0]!.aborted, true);
+    assert.equal(classifyAbortReason(signals[0]), "hedge_loser");
+    assert.equal(signals[1]!.aborted, false);
+  }
+
+  // WHY: 2. timeout — first-response timeout aborts all attempt signals with timeout.
+  {
+    resetHedgeBackoff();
+    const signals: AbortSignal[] = [];
+    const stream = streamThrough(makeModels(model, (_m: unknown, _c: unknown, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal) signals.push(opts.signal);
+      return createAssistantMessageEventStream();
+    }), () => {}, undefined, undefined, 5_000, () => {}, undefined);
+
+    const out = stream(model, { messages: [{ role: "user", content: "timeout", timestamp: Date.now() }] } as never, {});
+    const done = out.result();
+    t.mock.timers.tick(5_000);
+    await done;
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0]!.aborted, true);
+    assert.equal(classifyAbortReason(signals[0]), "timeout");
+  }
+
+  // WHY: 3. user_cancel — aborting the outer AbortController propagates user_cancel.
+  {
+    resetHedgeBackoff();
+    const signals: AbortSignal[] = [];
+    const streams: ReturnType<typeof createAssistantMessageEventStream>[] = [];
+    const outer = new AbortController();
+    const stream = streamThrough(makeModels(model, (_m: unknown, _c: unknown, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal) signals.push(opts.signal);
+      const s = createAssistantMessageEventStream();
+      streams.push(s);
+      return s;
+    }), () => {}, undefined, undefined, 15_000, () => {}, undefined);
+
+    const out = stream(model, { messages: [{ role: "user", content: "cancel", timestamp: Date.now() }] } as never, { signal: outer.signal });
+    const done = out.result();
+    outer.abort();
+    assert.equal(signals[0]!.aborted, true);
+    assert.equal(classifyAbortReason(signals[0]), "user_cancel");
+    streams[0]!.push({ type: "error", reason: "aborted", error: { ...errorMessage(model, "aborted"), stopReason: "aborted" } });
+    streams[0]!.end();
+    await done;
+  }
+
+  // WHY: 4. superseded — cutting text for steering/interruption aborts with superseded.
+  {
+    resetHedgeBackoff();
+    const signals: AbortSignal[] = [];
+    let cutFn: (() => boolean) | null = null;
+    const stream = streamThrough(makeModels(model, (_m: unknown, _c: unknown, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal) signals.push(opts.signal);
+      return createAssistantMessageEventStream();
+    }), () => {}, undefined, undefined, 15_000, (cut, live) => { if (live) cutFn = cut; }, undefined);
+
+    const out = stream(model, { messages: [{ role: "user", content: "steer", timestamp: Date.now() }] } as never, {});
+    const done = out.result();
+    assert.ok(cutFn);
+    assert.equal((cutFn as () => boolean)(), true);
+    await done;
+    assert.equal(signals[0]!.aborted, true);
+    assert.equal(classifyAbortReason(signals[0]), "superseded");
+  }
+
+  // WHY: 5. error — an early-failing attempt dropped while its hedge peer is alive gets abortReason=error.
+  {
+    resetHedgeBackoff();
+    const signals: AbortSignal[] = [];
+    const streams: ReturnType<typeof createAssistantMessageEventStream>[] = [];
+    const stream = streamThrough(makeModels(model, (_m: unknown, _c: unknown, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal) signals.push(opts.signal);
+      const s = createAssistantMessageEventStream();
+      streams.push(s);
+      return s;
+    }), () => {}, undefined, undefined, 15_000, () => {}, undefined);
+
+    const out = stream(model, { messages: [{ role: "user", content: "err", timestamp: Date.now() }] } as never, {});
+    const done = out.result();
+    t.mock.timers.tick(8_000);
+    assert.equal(streams.length, 2);
+    streams[0]!.push({ type: "error", reason: "error", error: errorMessage(model, "502 bad gateway") });
+    streams[0]!.end();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(signals[0]!.aborted, true);
+    assert.equal(classifyAbortReason(signals[0]), "error");
+    streams[1]!.push({ type: "done", reason: "stop", message: okMessage(model, "recovered") });
+    streams[1]!.end();
+    await done;
+  }
+
   resetHedgeBackoff();
 });

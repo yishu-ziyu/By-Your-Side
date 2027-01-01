@@ -88,6 +88,7 @@ import { evaluateJs } from "./exec/evaluate.js";
 import { fetchUrl } from "./exec/fetch-url.js";
 import { network } from "./exec/network.js";
 import { videoCaptions } from "./exec/video-captions.js";
+import { videoKeyframes } from "./exec/video-keyframes.js";
 import { screenshot } from "./exec/screenshot.js";
 import { oneLine } from "./util.js";
 import { detachSoon, sendCommand } from "./debugger.js";
@@ -126,6 +127,7 @@ type Handler = (params: any, sessionId: string) => Promise<unknown>;
 const unguardedHandlers = {
   network: (p, sid) => network(p, sid),
   video_captions: (p, sid) => videoCaptions(p, sid),
+  video_keyframes: (p, sid) => videoKeyframes(p, sid),
   tab_ownership: (p, sid) => tabOwnership.manage(p, sid, async keys => {
 
     for (const key of keys) { const who = parseExecutionKey(key); const owner = controller(who.conversationId); await owner.ready;
@@ -1958,7 +1960,7 @@ function emitHandoffPhase(phase: "leaving" | "user" | "rereading" | "agent"): vo
   broadcast({ kind: "handoff_phase", phase } satisfies BgToPanel);
 }
 
-const READ_TOOLS = new Set(["snapshot", "page_text", "read_element", "read_elements", "screenshot", "observe_page", "network", "video_captions"]);
+const READ_TOOLS = new Set(["snapshot", "page_text", "read_element", "read_elements", "screenshot", "observe_page", "network", "video_captions", "video_keyframes"]);
 
 const gazeTabs = new Map<string, number>();
 const gazeQueue = new Map<string, Promise<void>>();
@@ -3326,7 +3328,7 @@ async function executeToolCall(
       await guardToolAccess(name, key(sid), typeof params.tabId === "number" ? params.tabId : undefined);
       checkIdentity();
 
-      if (['snapshot', 'page_text', 'read_element', 'read_elements', 'screenshot', 'js'].includes(name)) {
+      if (['snapshot', 'page_text', 'read_element', 'read_elements', 'screenshot', 'video_keyframes', 'js'].includes(name)) {
         const target = await resolveReadableTab(typeof params.tabId === 'number' ? params.tabId : undefined, key(sid));
         if (isRestrictedPage(target.url)) throw new RestrictedPageError(target.id ?? null, target.url ?? '');
       }
@@ -3364,7 +3366,7 @@ async function executeToolCall(
             : await handler(params, key(sid));
 
           executionFact = "executed";
-          if (["snapshot", "page_text", "read_element", "read_elements", "screenshot"].includes(name) && !params.readback) pageState?.observed(name, r);
+          if (["snapshot", "page_text", "read_element", "read_elements", "screenshot", "video_keyframes"].includes(name) && !params.readback) pageState?.observed(name, r);
 
           return r;
         } catch (error) {
