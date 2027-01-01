@@ -4,9 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { collectionPage, type CollectionKind, type CollectionRead } from "../../shared/site-collections.js";
-import type { SiteName } from "../../shared/site-methods.js";
+import { siteOfUrl, type SiteName } from "../../shared/site-methods.js";
 import { canUsePageIndex, sitePage, sitePreview, type SiteView } from "../../shared/site-views.js";
-import { redactCredentialText } from "../../shared/untrusted.js";
+import { cleanCredentials } from "../../shared/trace-sanitize.js";
 import { probeBili } from "../../extension/src/background/exec/site-fetchers/bilibili.js";
 import { probeMemos } from "../../extension/src/background/exec/site-fetchers/flomo-view.js";
 import { probeRepository } from "../../extension/src/background/exec/site-fetchers/github-view.js";
@@ -49,14 +49,28 @@ export interface ProbeEvalResult {
 }
 
 export function sanitizeCapturedHtml(rawHtml: string): string {
-  const withoutScripts = rawHtml
+  const noteIds: string[] = [];
+  const preserved = rawHtml.replace(/\bdata-note-id=(["'])([a-f0-9]{24})\1/gi, (_m, q: string, id: string) => {
+    const idx = noteIds.push(id) - 1;
+    return `data-note-id=${q}__NOTE_ID_${idx}__${q}`;
+  });
+  const stripped = preserved
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
-  return redactCredentialText(withoutScripts)
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, "")
+    .replace(/<iframe\b[^>]*\/?>/gi, "")
+    .replace(/<input\b[^>]*\btype\s*=\s*(?:"hidden"|'hidden'|hidden(?=\s|\/|>))[^>]*>/gi, "")
+    .replace(/<meta\b[^>]*\b(?:csrf|token|nonce|auth|secret|session)[^>]*>/gi, "")
+    .replace(/\s(?:on[a-z]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\bjavascript:[^"'\s>)]+/gi, "#")
+    .replace(/\bdata:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, "data:image/gif;base64,")
+    .replace(/(https?:\/\/)[^/\s@"'<>]+:[^/\s@"'<>]+@/gi, "$1[redacted]@")
+    .replace(/([?&](?:token|sig|signature|api[_-]?key|apikey|auth|access[_-]?token|session|secret|password|passwd|csrf)=)[^&#"'\s<>]+/gi, "$1[redacted]");
+  const cleaned = cleanCredentials(stripped)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[redacted-email]")
     .slice(0, 300_000);
+  return cleaned.replace(/__NOTE_ID_(\d+)__/g, (_m, i: string) => noteIds[Number(i)] ?? "");
 }
 
 export function compressionPct(rawChars: number, previewChars: number): number {
@@ -179,15 +193,16 @@ async function evaluateFixtures(fixtures: readonly SiteProbeFixture[]): Promise<
         failures.push(`首读索引资格不匹配：期望 ${fixture.expectIndexable}，实际 ${indexableActual}`);
       }
 
+      const canonicalUrl = new URL(fixture.url).href;
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await page.route("**/*", route => {
-        if (route.request().url() === fixture.url) {
+        if (route.request().url() === canonicalUrl) {
           return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: fixture.html });
         }
         return route.abort();
       });
-      await page.goto(fixture.url, { waitUntil: "domcontentloaded" });
-      const { view, rawChars } = await runProbeOnPage(page, fixture.url, "index");
+      await page.goto(canonicalUrl, { waitUntil: "domcontentloaded" });
+      const { view, rawChars } = await runProbeOnPage(page, canonicalUrl, "index");
       const preview = view ? sitePreview(view) : "";
       const itemCount = countViewItems(view);
 
@@ -244,11 +259,12 @@ async function checkLiveUrl(targetUrl: string, outDir: string): Promise<number> 
     const preview = view ? sitePreview(view) : "";
     const html = sanitizeCapturedHtml(await page.content());
     await mkdir(outDir, { recursive: true });
-    const slug = finalUrl.replace(/^https?:\/\//, "").replace(/[^a-z0-9]+/gi, "-").slice(0, 60);
+    const parsedFinal = new URL(finalUrl);
+    const slug = `${parsedFinal.hostname}${parsedFinal.pathname}`.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 60) || "page";
     const saved = path.join(outDir, `${slug}.html`);
     await writeFile(saved, html, "utf8");
 
-    console.log(`地址：${finalUrl}`);
+    console.log(`地址：${cleanCredentials(finalUrl)}`);
     console.log(`路由：${route ?? "(未识别)"} | 首读索引：${indexable ? "是" : "否"} | 提取条目：${countViewItems(view)}`);
     console.log(`字符：${rawChars} → ${preview.length}（-${compressionPct(rawChars, preview.length)}%）`);
     console.log(`已存脱敏快照：${saved}`);
@@ -326,11 +342,17 @@ async function main(): Promise<void> {
       console.error("用法：npm run site:lab -- check-file <snapshot.html> --url <https://...>");
       process.exit(2);
     }
+    const explicitSite = argValue(args, "--site") as SiteName | undefined;
+    const inferredSite = explicitSite ?? siteOfUrl(url);
+    if (!inferredSite || !(inferredSite in SITE_PROBE_SOURCE)) {
+      console.error(`无法识别站点，请用 --site 指定支持站点之一：${Object.keys(SITE_PROBE_SOURCE).join(", ")}`);
+      process.exit(2);
+    }
     const html = await readFile(file, "utf8");
     const route = sitePage(url);
     const fixture: SiteProbeFixture = {
       id: path.basename(file),
-      site: (argValue(args, "--site") as SiteName | undefined) ?? "x",
+      site: inferredSite,
       label: path.basename(file),
       url,
       expectedRoute: route ?? "(none)",

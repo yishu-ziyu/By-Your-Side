@@ -6,10 +6,11 @@ import { parseJsonReply } from './side-judgment.js';
 export interface TaskRoutingStep { action: TaskAction | 'chat' | 'clarify'; taskId: string | null; text: string }
 
 const FAST_QUOTE_OR_SPLIT = /["'“”‘’「」『』，,；;。！？!?\n]/u;
+const FAST_QUESTION_END = /[?？]\s*$/u;
 const FAST_PAUSE = /^(?:(?:请|帮我|请你|麻烦)?(?:先)?(?:暂停|先停一下|先暂停)(?:一下|下|吧)?|(?:please\s+)?pause(?:\s+(?:it|this|now))?)$/iu; // WHY: hardcode-ok matches only unambiguous whole-message pause commands when one task is active.
-const FAST_ABORT_BOTH = /^(?:(?:请|帮我|请你|麻烦|把)?(?:这两件|两件|两个|两边)(?:都|全都)?(?:停|停下|停止|停掉|取消|中止)(?:掉|吧|了|一下)?|(?:stop|cancel|abort)\s+both)$/iu; // WHY: hardcode-ok matches unambiguous stop-both commands only when exactly two tasks are active.
-const FAST_ABORT_ALL = /^(?:(?:请|帮我|请你|麻烦|把)?(?:全部|所有|全都|都)(?:停|停下|停止|停掉|取消|中止)(?:掉|吧|了|一下)?|(?:stop|cancel|abort)\s+(?:all|everything))$/iu; // WHY: hardcode-ok matches only unambiguous whole-message stop-all commands across active tasks.
-const FAST_ABORT_ONE = /^(?:(?:请|帮我|请你|麻烦|立刻|马上)?(?:停|停下|停止|停掉|取消|中止)(?:掉|吧|了)?|(?:先)?(?:别做了|不做了|不用做了|算了)(?:吧)?|(?:please\s+)?(?:stop|cancel|abort)(?:\s+(?:it|this|now))?)$/iu; // WHY: hardcode-ok matches only unambiguous whole-message stop commands when a single task is active.
+const FAST_ABORT_BOTH = /^(?:(?:请|帮我|请你|麻烦|把)?(?:这两件|两件|两个|两边)(?:都|全都)?(?:停|停下|停止|停掉|取消|中止)(?:掉|吧|一下)?|(?:stop|cancel|abort)\s+both)$/iu; // WHY: hardcode-ok matches unambiguous stop-both commands only when exactly two tasks are active.
+const FAST_ABORT_ALL = /^(?:(?:请|帮我|请你|麻烦|把)?(?:全部|所有|全都|都)(?:停|停下|停止|停掉|取消|中止)(?:掉|吧|一下)?|(?:stop|cancel|abort)\s+(?:all|everything))$/iu; // WHY: hardcode-ok matches only unambiguous whole-message stop-all commands across active tasks.
+const FAST_ABORT_ONE = /^(?:(?:请|帮我|请你|麻烦|立刻|马上)?(?:停|停下|停止|停掉|取消|中止)(?:掉|吧)?|(?:先)?(?:别做了|不做了|不用做了|算了)(?:吧)?|(?:please\s+)?(?:stop|cancel|abort)(?:\s+(?:it|this|now))?)$/iu; // WHY: hardcode-ok matches only unambiguous whole-message stop commands when a single task is active.
 const FAST_RESUME = /^(?:(?:请|帮我|请你|麻烦)?(?:继续|接着做|接着来|恢复|继续执行)(?:吧|一下)?|(?:please\s+)?(?:resume|continue)(?:\s+(?:it|this|now))?)$/iu; // WHY: hardcode-ok matches only unambiguous whole-message resume commands when a single paused task exists.
 const FAST_STATUS = /^(?:(?:查一下|看一下|看下|问一下|问下)?(?:进度|进展|进度怎样|进度怎么样|做到哪了|做到哪里了|到哪了|好了吗|好了没|做完了吗|做完没|跑完没)|(?:check\s+)?(?:status|progress))$/iu; // WHY: hardcode-ok matches only unambiguous whole-message status queries when a single task is active.
 
@@ -17,31 +18,35 @@ export function fastRouteTaskInput(text: string, catalog: readonly TaskRecord[],
   if (whole) return null;
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 20) return null;
+  const isQuestion = FAST_QUESTION_END.test(trimmed);
   const core = trimmed.replace(/[。！!？?.]+$/u, '').trim();
   if (!core || FAST_QUOTE_OR_SPLIT.test(core)) return null;
 
   const active = catalog.filter(task => !['completed', 'cancelled', 'failed'].includes(task.state));
   if (!active.length) return null;
+  if (FAST_STATUS.test(core)) {
+    return active.length === 1 ? [{ action: 'status', taskId: active[0]!.id, text }] : null;
+  }
+  if (isQuestion) return null;
+
   const running = active.filter(task => task.state === 'running');
   const paused = active.filter(task => task.state === 'paused');
+  const abortable = active.filter(task => task.state !== 'waiting');
 
   if (FAST_PAUSE.test(core)) {
     return active.length === 1 && running.length === 1 ? [{ action: 'pause', taskId: running[0]!.id, text }] : null;
   }
   if (FAST_ABORT_BOTH.test(core)) {
-    return active.length === 2 ? active.map(task => ({ action: 'abort', taskId: task.id, text })) : null;
+    return active.length === 2 && abortable.length === 2 ? abortable.map(task => ({ action: 'abort', taskId: task.id, text })) : null;
   }
   if (FAST_ABORT_ALL.test(core)) {
-    return active.length >= 2 && active.length <= 3 ? active.map(task => ({ action: 'abort', taskId: task.id, text })) : null;
+    return active.length >= 2 && active.length <= 3 && abortable.length === active.length ? abortable.map(task => ({ action: 'abort', taskId: task.id, text })) : null;
   }
   if (FAST_ABORT_ONE.test(core)) {
-    return active.length === 1 ? [{ action: 'abort', taskId: active[0]!.id, text }] : null;
+    return active.length === 1 && abortable.length === 1 ? [{ action: 'abort', taskId: abortable[0]!.id, text }] : null;
   }
   if (FAST_RESUME.test(core)) {
     return active.length === 1 && paused.length === 1 ? [{ action: 'resume', taskId: paused[0]!.id, text }] : null;
-  }
-  if (FAST_STATUS.test(core)) {
-    return active.length === 1 ? [{ action: 'status', taskId: active[0]!.id, text }] : null;
   }
   return null;
 }

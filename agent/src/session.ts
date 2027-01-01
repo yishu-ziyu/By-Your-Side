@@ -2614,8 +2614,9 @@ return;}
 
   async judgeNudge(context: NudgeContext, signal?: AbortSignal): Promise<Nudge | null> {
     const memories = await this.memoryRuntime?.nudgeMemories(context.page.url) ?? [];
+    const hasSiteMethod = await this.memoryRuntime?.hasSiteNudgeMethod(context.page.url) ?? false;
     const canTranslate = isPluginOn(this.plugins(), "translation");
-    const gate = checkNudgeGate(context, { memories, canTranslate });
+    const gate = checkNudgeGate(context, { memories, hasSiteMethod, canTranslate });
     if (!gate.allow) {
       this.runTrace?.record("nudge_verdict", { title: context.page.title, url: context.page.url, recent: context.recent.length, verdict: "gated", reason: gate.reason });
       return null;

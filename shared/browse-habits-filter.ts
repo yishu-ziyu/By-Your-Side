@@ -1,15 +1,16 @@
 import { BROWSE_HABIT_DAYS, type BrowseDay } from "./browse-habits.js";
 
 const VISIT_LINE = /^\d{2}:\d{2}\s+打开\s+([^\s「]+)/u; // WHY: hardcode-ok matches the log format written by browse-habits.ts.
-const CLICK_LINE = /^\d{2}:\d{2}\s+在\s+(\S+)\s+点「([^」]+)」/u; // WHY: hardcode-ok matches the log format written by browse-habits.ts.
-const INPUT_LINE = /^\d{2}:\d{2}\s+在\s+(\S+)\s+的「([^」]+)」(?:输入并回车|填)「/u; // WHY: hardcode-ok matches the log format written by browse-habits.ts.
+const CLICK_LINE = /^\d{2}:\d{2}\s+在\s+(\S+)\s+点「(.+?)」(?:\s+→\s+(\S+))?$/u; // WHY: hardcode-ok matches the log format written by browse-habits.ts.
+const INPUT_LINE = /^\d{2}:\d{2}\s+在\s+(\S+)\s+的「(.+)」(?:输入并回车|填)「/u; // WHY: hardcode-ok matches the log format written by browse-habits.ts.
 
 const AUTH_PATH = /\/(?:login|signin|sign-in|signup|sign-up|register|oauth2?|auth|sso|logout)(?:\/|$|\?)/i;
-const AUTH_LABEL = /^(?:登录|登陆|注册|退出|登出|下一步|继续|验证|验证码|log ?in|sign ?in|sign ?up|log ?out|continue|next|verify)$/iu; // WHY: hardcode-ok filters authentication chrome excluded by BROWSE_HABIT_PROMPT.
+const AUTH_LABEL = /^(?:登录|登陆|注册|退出|登出|验证|验证码|log ?in|sign ?in|sign ?up|log ?out|verify)$/iu; // WHY: hardcode-ok filters explicit authentication controls excluded by BROWSE_HABIT_PROMPT.
 
 interface ParsedLine {
   kind: "visit" | "click" | "input" | "other";
   host: string | null;
+  targetHost: string | null;
   signature: string | null;
   pathShape: string | null;
   authNoise: boolean;
@@ -30,6 +31,15 @@ export interface FilteredBrowsing {
   keptLines: number;
   droppedLines: number;
   reason: "eligible" | "empty" | "no_repeatable_signal";
+}
+
+function hostFromTarget(rawTarget: string): string | null {
+  const cleaned = rawTarget.replace(/^https?:\/\//i, "");
+  const slash = cleaned.indexOf("/");
+  const query = cleaned.indexOf("?");
+  const cut = slash >= 0 && query >= 0 ? Math.min(slash, query) : Math.max(slash, query);
+  const host = (cut >= 0 ? cleaned.slice(0, cut) : cleaned).toLowerCase().trim();
+  return host && /^[a-z0-9.-]+(?::\d+)?$/i.test(host) ? host : null;
 }
 
 function normalizePathShape(rawTarget: string): { host: string; pathShape: string; authNoise: boolean } | null {
@@ -60,11 +70,12 @@ export function parseBrowseLogLine(line: string): ParsedLine {
   const visit = VISIT_LINE.exec(line);
   if (visit) {
     const parsed = normalizePathShape(visit[1]!);
-    if (!parsed) return { kind: "other", host: null, signature: null, pathShape: null, authNoise: false };
+    if (!parsed) return { kind: "other", host: null, targetHost: null, signature: null, pathShape: null, authNoise: false };
     const isRoot = parsed.pathShape === "/";
     return {
       kind: "visit",
       host: parsed.host,
+      targetHost: null,
       signature: isRoot ? null : `visit:${parsed.pathShape}`,
       pathShape: parsed.pathShape,
       authNoise: parsed.authNoise,
@@ -74,9 +85,11 @@ export function parseBrowseLogLine(line: string): ParsedLine {
   if (click) {
     const host = click[1]!.toLowerCase();
     const label = click[2]!.trim().toLowerCase().slice(0, 60);
+    const targetHost = click[3] ? hostFromTarget(click[3]) : null;
     return {
       kind: "click",
       host,
+      targetHost,
       signature: label ? `click:${label}` : null,
       pathShape: null,
       authNoise: AUTH_LABEL.test(label),
@@ -89,12 +102,13 @@ export function parseBrowseLogLine(line: string): ParsedLine {
     return {
       kind: "input",
       host,
+      targetHost: null,
       signature: label ? `input:${label}` : null,
       pathShape: null,
       authNoise: AUTH_LABEL.test(label),
     };
   }
-  return { kind: "other", host: null, signature: null, pathShape: null, authNoise: false };
+  return { kind: "other", host: null, targetHost: null, signature: null, pathShape: null, authNoise: false };
 }
 
 function emptyStats(): HostStats {
@@ -145,6 +159,7 @@ export function filterBrowsingDays(days: readonly BrowseDay[]): FilteredBrowsing
   }
 
   const byHost = new Map<string, HostStats>();
+  const dayJumps = new Map<string, Map<string, Set<string>>>();
   const parsedDays = days.map(day => ({
     day,
     parsed: day.lines.map(line => ({ line, meta: parseBrowseLogLine(line) })),
@@ -163,12 +178,16 @@ export function filterBrowsingDays(days: readonly BrowseDay[]): FilteredBrowsing
         stats.interactiveDays.add(day.day);
         stats.interactiveTotal += 1;
       }
+      if (meta.targetHost && meta.targetHost !== meta.host) {
+        let fromMap = dayJumps.get(day.day);
+        if (!fromMap) { fromMap = new Map(); dayJumps.set(day.day, fromMap); }
+        let targets = fromMap.get(meta.host);
+        if (!targets) { targets = new Set(); fromMap.set(meta.host, targets); }
+        targets.add(meta.targetHost);
+      }
       if (meta.pathShape) {
         let paths = stats.dayPaths.get(day.day);
-        if (!paths) {
-          paths = new Set();
-          stats.dayPaths.set(day.day, paths);
-        }
+        if (!paths) { paths = new Set(); stats.dayPaths.set(day.day, paths); }
         paths.add(meta.pathShape);
         if (paths.size >= 2) stats.multiPageDays.add(day.day);
       }
@@ -195,20 +214,31 @@ export function filterBrowsingDays(days: readonly BrowseDay[]): FilteredBrowsing
     return { days: [], eligibleHosts: [], keptLines: 0, droppedLines: totalLines, reason: "no_repeatable_signal" };
   }
 
+  const followedByDay = new Map<string, Set<string>>();
+  for (const [dayKey, fromMap] of dayJumps) {
+    const allowed = new Set<string>();
+    for (const [fromHost, targets] of fromMap) {
+      if (!eligible.has(fromHost)) continue;
+      for (const target of targets) allowed.add(target);
+    }
+    if (allowed.size) followedByDay.set(dayKey, allowed);
+  }
+
   const keptDays: BrowseDay[] = [];
   let keptLines = 0;
   for (const { day, parsed } of parsedDays) {
+    const dayFollowed = followedByDay.get(day.day);
+    const isHostKept = (host: string) => eligible.has(host) || !!dayFollowed?.has(host);
     const lines: string[] = [];
     const hosts = new Set<string>();
     for (const { line, meta } of parsed) {
-      if (meta.authNoise) continue;
-      if (meta.host && !eligible.has(meta.host)) continue;
+      if (meta.authNoise || !meta.host || !isHostKept(meta.host)) continue;
       lines.push(line);
-      if (meta.host) hosts.add(meta.host);
+      hosts.add(meta.host);
     }
     if (!lines.length) continue;
     for (const host of day.hosts) {
-      if (eligible.has(host.toLowerCase())) hosts.add(host);
+      if (isHostKept(host.toLowerCase())) hosts.add(host);
     }
     keptLines += lines.length;
     keptDays.push({ day: day.day, lines, hosts: [...hosts] });

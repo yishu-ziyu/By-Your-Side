@@ -33,6 +33,7 @@ test("only matching page kinds receive the read commands; no route leaks into un
   assert.equal(sitePage("https://x.com/i/bookmarks"), "bookmarks");
   assert.equal(sitePage("https://x.com/i/history"), "bookmarks");
   assert.equal(sitePage("https://x.com/i/history/likes"), "bookmarks");
+  assert.equal(sitePage("https://x.com/i/history/settings"), null);
   assert.equal(sitePage("https://www.youtube.com/@channel/videos"), "videos");
   assert.ok(!siteMethodHint("https://x.com/home")!.includes("x.read-post"));
   assert.deepEqual(siteMethodsFor("https://www.youtube.com/results?search_query=birds").map(m=>m.id), ["youtube.videos","youtube.search"]);

@@ -86,7 +86,7 @@ test("BrowserAgentSession.routeTaskInput and judgeNudge short-circuit locally wi
   const recorded: Array<{ type: string; data: unknown }> = [];
   const session = Object.assign(Object.create(BrowserAgentSession.prototype), {
     runTrace: { record: (type: string, data: unknown) => recorded.push({ type, data }) },
-    memoryRuntime: { nudgeMemories: async () => [] },
+    memoryRuntime: { nudgeMemories: async () => [], hasSiteNudgeMethod: async () => false },
     plugins: () => ({}),
     modelRuntime: undefined,
     session: undefined,

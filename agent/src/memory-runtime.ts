@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { parseTurnReview, TURN_REVIEW_PROMPT, type TurnReviewInput } from "./memory-review.js";
 import { observeStyle, parseStyleState } from "./memory-signals.js";
 import { matchSavedOpenEntry, normalizeInterestTopic, type SavedOpen } from "./saved-opens.js";
@@ -306,7 +307,8 @@ interface MemoryToolResult {
 
 
 const browsedByStore = new WeakMap<MemoryStore, Map<string, BrowseHabit>>();
-const browseDigestByStore = new WeakMap<MemoryStore, { digest: string; habits: BrowseHabit[] }>();
+const browseDigestByStore = new WeakMap<MemoryStore, { digest: string; at: number; habits: BrowseHabit[] }>();
+const BROWSE_DIGEST_TTL_MS = 30 * 60_000;
 
 export class MemoryRuntime {
   onRecord?: (type: "memory_decision" | "memory_context" | "memory_ask_decision" | "turn_review", data: MemoryRecord) => void;
@@ -393,6 +395,10 @@ export class MemoryRuntime {
       chars += entry.text.length;
     }
     return selected;
+  }
+
+  async hasSiteNudgeMethod(url: string): Promise<boolean> {
+    return (await this.confirmedNudgeMethods(url)).some(entry => entry.scope.kind === "site");
   }
 
   async validateNudgeMemory(memory: Pick<NudgeMemory, "id" | "version">, url: string): Promise<boolean> {
@@ -1145,18 +1151,26 @@ export class MemoryRuntime {
   async noticeBrowsing(days: BrowseDay[], dismissed: string[]): Promise<BrowseHabit[]> {
     if (!this.complete || !days.length || this.paused()) return [];
     const filtered = filterBrowsingDays(days);
-    if (!filtered.days.length) return [];
+    if (!filtered.days.length) {
+      browseDigestByStore.delete(this.store);
+      return [];
+    }
     const doc = docFor(habitDocs, this.store);
     const known = Object.entries((await loadHabits(doc)).state.habits).slice(-50).map(([key, habit]) => ({ key, habit: habit.text }));
     const payload = JSON.stringify({ days: filtered.days, known });
+    const digest = createHash("sha256").update(payload).digest("hex");
     const cached = browseDigestByStore.get(this.store);
-    if (cached && cached.digest === payload) {
+    if (cached && cached.digest === digest && Date.now() - cached.at < BROWSE_DIGEST_TTL_MS) {
       const asked = (await loadHabits(doc)).state.habits;
       return cached.habits.map(item => {
         const next: BrowseHabit = { ...item };
-        if (dismissed.includes(item.key)) delete next.ready;
-        else next.ready = item.days.length >= BROWSE_HABIT_DAYS && !asked[item.key]?.closed;
-        if (!dismissed.includes(item.key)) this.browsed.set(item.key, next);
+        if (dismissed.includes(item.key)) {
+          delete next.ready;
+          this.browsed.delete(item.key);
+        } else {
+          next.ready = item.days.length >= BROWSE_HABIT_DAYS && !asked[item.key]?.closed;
+          this.browsed.set(item.key, next);
+        }
         return next;
       });
     }
@@ -1191,11 +1205,15 @@ export class MemoryRuntime {
       found.push({ key, habit, hosts, days: proven, times });
     }
 
-    browseDigestByStore.set(this.store, { digest: payload, habits: found.map(item => ({ ...item })) });
+    if (found.length) browseDigestByStore.set(this.store, { digest, at: Date.now(), habits: found.map(item => ({ ...item })) });
+    else browseDigestByStore.delete(this.store);
     const asked = (await loadHabits(doc)).state.habits;
 
     for (const item of found) {
-      if (dismissed.includes(item.key)) continue;
+      if (dismissed.includes(item.key)) {
+        this.browsed.delete(item.key);
+        continue;
+      }
       item.ready = item.days.length >= BROWSE_HABIT_DAYS && !asked[item.key]?.closed;
       this.browsed.set(item.key, item);
     }

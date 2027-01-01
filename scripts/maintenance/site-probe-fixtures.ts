@@ -66,6 +66,10 @@ export const SITE_PROBE_FIXTURES: readonly SiteProbeFixture[] = [
           <article>
             <div><a href="/DouweM">Douwe Maan</a><a href="/DouweM">@DouweM</a> · <a href="/DouweM/status/2136160140026163347">Dec 25, 2026</a></div>
             <div>Bitter Lesson-proof primitives for building trustworthy agents.</div>
+            <article>
+              <div><a href="/nested_quote">@nested_quote</a></div>
+              <div>nested-quote-must-not-replace-bookmark-main</div>
+            </article>
           </article>
         </article>
       </ul></section>
@@ -87,17 +91,17 @@ export const SITE_PROBE_FIXTURES: readonly SiteProbeFixture[] = [
       <section aria-label="Timeline"><ul>
         <article>
           <div><a href="/bojie_li">Bojie Li</a><a href="/bojie_li">@bojie_li</a> · <a href="/bojie_li/status/2138677526507696131">9m</a></div>
-          <div>恭喜重新发现了 Siri 背后用了多年的核心算法。</div>
+          <div>@Trinkle23897 恭喜重新发现了 Siri 背后用了多年的核心算法。</div>
           <article>
-            <div><a href="/ShuaizhiC54843">BIGPINE6000</a><a href="/ShuaizhiC54843">@ShuaizhiC54843</a> · <a href="/ShuaizhiC54843/status/2138630487447126271">3h</a></div>
-            <div>introducing Cawl Inferior with a 374 KB core.</div>
+            <div><span>Quoted Self Or Unlinked</span></div>
+            <div>unlinked-quote-must-not-overwrite-main</div>
           </article>
         </article>
       </ul></section>
       ${NOISE_PAD}
     </main></body></html>`,
-    mustInclude: ["Siri", "https://x.com/bojie_li/status/2138677526507696131"],
-    mustExclude: ["recommended sidebar card"],
+    mustInclude: ["@Trinkle23897 恭喜重新发现了 Siri", "https://x.com/bojie_li/status/2138677526507696131"],
+    mustExclude: ["unlinked-quote-must-not-overwrite-main", "recommended sidebar card"],
     minItemCount: 1,
   },
   {

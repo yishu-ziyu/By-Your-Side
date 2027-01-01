@@ -726,6 +726,14 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
       const statusLinkRe = /^\/([A-Za-z0-9_]{1,30})\/status\/(\d+)(?:\/|$)/;
       const limit = index ? (focal ? 2501 : 241) : MAX_TWEET_CHARS;
 
+      const formatStamp = (raw: string | undefined): string | undefined => {
+        if (!raw) return undefined;
+        if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(raw)) {
+          return raw.slice(0, 10) + " " + raw.slice(11, 19) + " UTC";
+        }
+        return raw.length <= 32 ? raw : undefined;
+      };
+
       const metaOf = (el: Element, excluded: Element | null) => {
         let handle: string | undefined;
         let statusId: string | undefined;
@@ -736,8 +744,9 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
           if (!m) continue;
           if (!statusId) { handle = `@${m[1]!}`; statusId = m[2]!; }
           if (m[2] === statusId && !timestamp) {
-            const t = a.querySelector("time")?.getAttribute("datetime") ?? collapseSpaces(a.textContent ?? "");
-            if (t) timestamp = t;
+            const timeEl = a.querySelector("time");
+            const rawStamp = timeEl?.getAttribute("datetime") ?? collapseSpaces(timeEl?.textContent ?? a.textContent ?? "");
+            timestamp = formatStamp(rawStamp || undefined);
           }
         }
         if (!handle) {
@@ -784,7 +793,7 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
         walkLines(clone, 0);
         let raw = collapseSpaces(parts.join(""));
         const stripHeader = () => {
-          for (const prefix of [meta.authorName, meta.handle, "@", "·", meta.timestamp, "Show original", "Rate this translation:"]) {
+          for (const prefix of [meta.authorName, meta.handle, "·", meta.timestamp, "Show original", "Rate this translation:"]) {
             if (prefix && raw.startsWith(prefix)) { raw = raw.slice(prefix.length).trim(); return true; }
           }
           const trans = /^Translated from [A-Za-z ]+\n?/.exec(raw);
@@ -797,19 +806,22 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
 
       for (const outer of scope.querySelectorAll("article")) {
         if (tweets.length >= MAX_TWEETS) break;
-        if (isNoise(outer) || outer.parentElement?.closest("article")) continue;
+        if (isNoise(outer) || outer.parentElement?.closest("article") || outer.closest('[data-testid="placementTracking"]') || outer.querySelector('[data-testid="promotedIndicator"]')) continue;
 
         const firstInner = outer.querySelector("article");
         const outerMeta = metaOf(outer, firstInner);
-        const innerMeta = firstInner ? metaOf(firstInner, null) : null;
-        const innerIsQuote = !!firstInner && (
-          (!!outerMeta.statusId && !!innerMeta?.statusId && innerMeta.statusId !== outerMeta.statusId) ||
-          (!!outerMeta.handle && !!innerMeta?.handle && innerMeta.handle.toLowerCase() !== outerMeta.handle.toLowerCase())
-        );
+        const outerOwnBody = firstInner ? bodyTextOf(outer, firstInner, outerMeta, 80).text : "";
+        const innerIsQuote = !!firstInner && !!outerMeta.statusId && outerOwnBody.length > 0;
 
         const mainRoot = innerIsQuote ? outer : (firstInner ?? outer);
         const quoteRoot = innerIsQuote ? firstInner : mainRoot.querySelector("article");
-        const mainMeta = metaOf(outer, quoteRoot);
+        const directMeta = metaOf(mainRoot, quoteRoot);
+        const mainMeta = {
+          handle: directMeta.handle ?? outerMeta.handle,
+          statusId: directMeta.statusId ?? outerMeta.statusId,
+          timestamp: directMeta.timestamp ?? outerMeta.timestamp,
+          authorName: directMeta.authorName ?? outerMeta.authorName,
+        };
         if (!mainMeta.statusId || !mainMeta.handle || seen.has(mainMeta.statusId)) continue;
         if (focal && mainMeta.statusId !== focal) continue;
         seen.add(mainMeta.statusId);
