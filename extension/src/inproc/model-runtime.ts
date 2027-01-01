@@ -604,8 +604,20 @@ function createCoreModelPort(
   latestFastModelAlert = null;
   const tripped = new Map<string, PermanentModelErrorKind>();
   let activeFastAlert: FastModelAlert | null = null;
-  let lastFastKey = configIdentity(fastConfig());
-  let lastBackupKey = configIdentity(backupConfig());
+  const resolveOptional = (config: InprocModelConfig | null): Model<Api> | undefined => {
+    if (!config) return undefined;
+
+    try { return runtime.resolveModel(config); } catch { return undefined; }
+  };
+
+  const resolvedConfigIdentity = (config: InprocModelConfig | null): string => {
+    if (!config) return "";
+    const resolved = resolveOptional(config);
+    return resolved ? `${resolved.provider}\0${resolved.id}\0${resolved.baseUrl ?? ""}` : configIdentity(config);
+  };
+
+  let lastFastKey = resolvedConfigIdentity(fastConfig());
+  let lastBackupKey = resolvedConfigIdentity(backupConfig());
 
   const publishFastAlert = (alert: FastModelAlert | null): void => {
     if ((activeFastAlert?.signature ?? null) === (alert?.signature ?? null)) return;
@@ -628,14 +640,14 @@ function createCoreModelPort(
   });
 
   const syncAuxiliaryConfigs = (): void => {
-    const nextFast = configIdentity(fastConfig());
+    const nextFast = resolvedConfigIdentity(fastConfig());
     if (nextFast !== lastFastKey) {
       if (lastFastKey) clearTrippedPrefix(`${lastFastKey}\0`);
       if (nextFast) clearTrippedPrefix(`${nextFast}\0`);
       lastFastKey = nextFast;
       publishFastAlert(null);
     }
-    const nextBackup = configIdentity(backupConfig());
+    const nextBackup = resolvedConfigIdentity(backupConfig());
     if (nextBackup !== lastBackupKey) {
       if (lastBackupKey) clearTrippedPrefix(`${lastBackupKey}\0`);
       if (nextBackup) clearTrippedPrefix(`${nextBackup}\0`);
@@ -647,12 +659,6 @@ function createCoreModelPort(
     const config = selectedConfig();
 
     return config?.provider === provider && config.modelId === id ? runtime.resolveModel(config) : undefined;
-  };
-
-  const resolveOptional = (config: InprocModelConfig | null): Model<Api> | undefined => {
-    if (!config) return undefined;
-
-    try { return runtime.resolveModel(config); } catch { return undefined; }
   };
 
   const breakerKey = (model: Model<Api>): string =>

@@ -606,3 +606,46 @@ test("streamSimple 在 source.result() 抛出 401 reject 时触发熔断、发�
   assert.equal((alerts[0]!.alert as { kind?: string; modelId?: string }).kind, "auth");
   assert.deepEqual(observed, [{ model: "inception/mercury-3", outcome: "error" }]);
 });
+
+test("内置服务商省略 baseUrl 时关闭并重开辅助或备用模型可正确清除熔断状态", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  await runtime.credentials.load({
+    "kimi-coding": { type: "api_key", key: "main-ok" },
+    inception: { type: "api_key", key: "k1" },
+  });
+  const mainCfg = { provider: "kimi-coding", modelId: "kimi-for-coding" };
+  let fastCfg: { provider: string; modelId: string } | null = { provider: "inception", modelId: "mercury-3" };
+  let backupCfg: { provider: string; modelId: string } | null = { provider: "inception", modelId: "mercury-3" };
+
+  runtime.models.completeSimple = async (model) => ({
+    role: "assistant",
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    timestamp: 1,
+    stopReason: model.provider === "inception" ? "error" : "stop",
+    errorMessage: model.provider === "inception" ? "401 Unauthorized" : undefined,
+    content: model.provider === "inception" ? [] : [{ type: "text", text: "ok" }],
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  });
+
+  const port = runtime.createCoreModels(() => mainCfg, () => fastCfg, () => backupCfg);
+  const fastBefore = port.fastModel?.();
+  assert.equal(fastBefore?.id, "mercury-3");
+  await port.completeSimple(fastBefore!, { messages: [] });
+  assert.equal(port.fastModel?.(), undefined, "401 后内置辅助模型应熔断");
+  assert.equal(port.backupModel?.(), undefined, "同身份备用模型亦应熔断");
+
+  fastCfg = null;
+  assert.equal(port.fastModel?.(), undefined);
+  fastCfg = { provider: "inception", modelId: "mercury-3" };
+  assert.equal(port.fastModel?.()?.id, "mercury-3", "关闭再重开内置辅助模型应清除原熔断");
+
+  await port.completeSimple(port.backupModel?.()!, { messages: [] });
+  assert.equal(port.backupModel?.(), undefined, "备用模型再次 401 应熔断");
+  backupCfg = null;
+  assert.equal(port.backupModel?.(), undefined);
+  backupCfg = { provider: "inception", modelId: "mercury-3" };
+  assert.equal(port.backupModel?.()?.id, "mercury-3", "关闭再重开内置备用模型同样应清除原熔断");
+});
