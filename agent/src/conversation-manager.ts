@@ -3155,8 +3155,10 @@ return receipt;
       }
 
       if (!request) {
+        const id = randomUUID();
         const explicitTitle = message.title?.trim();
-        request = this.create(randomUUID(), explicitTitle || "新会话", undefined, !explicitTitle).then(async entry => {
+        request = this.withEntryOp(id, async () => {
+          const entry = await this.create(id, explicitTitle || "新会话", undefined, !explicitTitle);
           if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
 
           entry.creationRequestId = message.requestId;
@@ -3164,6 +3166,12 @@ return receipt;
             await entry.runtime.session.importReading(message.reading);
             if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
             await this.store?.saveReading(entry.summary.id, message.reading);
+          }
+
+          if (generation === this.clearGeneration && this.entries.get(entry.summary.id) === entry && this.requests.get(message.requestId) !== null) {
+            // WHY: 创建完成后只保留会话 ID 字符串，避免 requests Map 永久强引用被 LRU 卸载的运行时。
+            this.creationRequestIds.set(entry.summary.id, message.requestId);
+            this.requests.set(message.requestId, entry.summary.id);
           }
 
           return entry;
@@ -3187,10 +3195,9 @@ return receipt;
         return true;
       }
 
-      if (generation !== this.clearGeneration || this.entries.get(entry.summary.id) !== entry) return true;
-      // WHY: 创建完成后只保留会话 ID 字符串，避免 requests Map 永久强引用被 LRU 卸载的运行时。
-      this.creationRequestIds.set(entry.summary.id, message.requestId);
-      this.requests.set(message.requestId, entry.summary.id);
+      if (generation !== this.clearGeneration || this.requests.get(message.requestId) === null) return true;
+      const summary = this.entries.get(entry.summary.id)?.summary ?? this.unopened.get(entry.summary.id);
+      if (!summary) return true;
       await this.evictIdleEntries(entry.summary.id);
       if (generation !== this.clearGeneration) return true;
       const latest = this.entries.get(entry.summary.id)?.summary ?? this.unopened.get(entry.summary.id);

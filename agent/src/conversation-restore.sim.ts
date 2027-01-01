@@ -532,3 +532,59 @@ test("P1: 语音 resumeReadOnly=status 查询已被 LRU 驱逐的目标会话时
   assert.ok(manager.get("default"), "查询后 default 应已透明重开");
   manager.dispose();
 });
+
+test("P1: 带 reading 的 conversation_create 在导入未完成期间不被并发新建会话 LRU 驱逐且正常回执", async () => {
+  const events: Array<{ type: string; requestId?: string; conversationId?: string }> = [];
+  let releaseImport!: () => void;
+  const importGate = new Promise<void>(resolve => { releaseImport = resolve; });
+  let importStarted!: () => void;
+  const waitImportStarted = new Promise<void>(resolve => { importStarted = resolve; });
+  const savedReadings: string[] = [];
+  let index: ConversationSummary[] = [];
+
+  const manager = new ConversationManager(
+    async () => {
+      const rt = runtime();
+      return {
+        ...rt,
+        session: {
+          ...rt.session,
+          importReading: async () => {
+            importStarted();
+            await importGate;
+          },
+        },
+      } as never;
+    },
+    (event) => { events.push(event as { type: string; requestId?: string; conversationId?: string }); },
+    {
+      load: () => index,
+      save(next) { index = next; },
+      saveReading(id) { savedReadings.push(id); },
+    },
+  );
+
+  await manager.ensureDefault();
+  const reading = {
+    threadId: "t-create",
+    source: { tabId: 1, url: "https://example.com/a", title: "示例", text: "正文", surrounding: "上下文", truncated: false },
+    turns: [{ question: "问", answer: "答", state: "done" as const }],
+  };
+
+  const createWithReading = manager.handleMessage({ type: "conversation_create", requestId: "req-reading", title: "划词续聊", reading });
+  await waitImportStarted;
+  const retrySameRequest = manager.handleMessage({ type: "conversation_create", requestId: "req-reading", title: "划词续聊", reading });
+
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-other-1", title: "其他 1" });
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-other-2", title: "其他 2" });
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-other-3", title: "其他 3" });
+
+  releaseImport();
+  await Promise.all([createWithReading, retrySameRequest]);
+
+  const createdEvents = events.filter(e => e.type === "conversation_created" && e.requestId === "req-reading");
+  assert.equal(createdEvents.length, 2, `初次创建与并发重试都应收到 conversation_created 回执，实际 ${createdEvents.length}`);
+  assert.equal(createdEvents[0]?.conversationId, createdEvents[1]?.conversationId);
+  assert.equal(savedReadings.length, 1, "阅读上下文应落盘一次");
+  manager.dispose();
+});
