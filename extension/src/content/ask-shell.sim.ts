@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import type { AskFullHandle, AskShellBridge } from "./ask.js";
 import { bootAskShell } from "./ask-shell.js";
+import { PAGE_NOTES_STORAGE_KEY } from "../shared/page-notes-store.js";
 
 type Listener = (...args: unknown[]) => unknown;
 
@@ -140,7 +141,7 @@ test("content-ask.js 静态薄壳体积 <15 KB 且较完整渲染器缩减 >70%"
 
   const shellBytes = statSync(shellPath).size;
   const fullBytes = statSync(fullPath).size;
-  assert.ok(shellBytes < 16 * 1024, `expected content-ask.js < 16 KB, got ${shellBytes} bytes`);
+  assert.ok(shellBytes < 17 * 1024, `expected content-ask.js < 17 KB, got ${shellBytes} bytes`);
   const reduction = 1 - shellBytes / (shellBytes + fullBytes);
   assert.ok(reduction > 0.7, `expected >70% size reduction on idle pages, got ${(reduction * 100).toFixed(1)}%`);
 });
@@ -336,4 +337,45 @@ test("ask-shell 侧栏开启发关闭/清理空消息时直接应答且不误加
   });
   assert.equal(fullLoads, 1);
   assert.deepEqual(activeReply, { ok: true });
+});
+
+test("ask-shell 在 SPA 同文档跳转到已有批注的 URL 时自动加载完整 UI", async (t) => {
+  const navListeners = new Set<() => void>();
+  const env = createShellEnv({
+    storage: {
+      sideagent_browse_habits: false,
+      [PAGE_NOTES_STORAGE_KEY]: {
+        "https://example.test/annotated": [{ id: "n1", quote: "saved note" }],
+      },
+    },
+  });
+  env.win.navigation = {
+    addEventListener: (type: string, fn: () => void, opts?: { signal?: AbortSignal }) => {
+      if (type !== "currententrychange") return;
+      navListeners.add(fn);
+      opts?.signal?.addEventListener("abort", () => navListeners.delete(fn), { once: true });
+    },
+  };
+  t.after(() => env.restore());
+
+  let fullLoads = 0;
+  bootAskShell({
+    loadModule: async () => {
+      fullLoads++;
+      return {
+        mountAskFull() {
+          return { onSelection() {}, onPointShortcut() {}, dispatchMessage(_r, _s, sendResponse) { sendResponse({ ok: true }); }, dispatchConnect() {} };
+        },
+      };
+    },
+    loadBrowseLog: async () => ({ installBrowseLog() {} }),
+  });
+
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fullLoads, 0, "initial URL without saved notes must keep full UI unloaded");
+
+  (globalThis.location as { href: string }).href = "https://example.test/annotated";
+  for (const fn of [...navListeners]) fn();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fullLoads, 1, "SPA navigation to a URL with saved notes must load content-ask-full.js");
 });

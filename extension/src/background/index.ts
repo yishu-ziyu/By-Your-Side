@@ -2577,12 +2577,33 @@ function broadcast(msg: BgToPanel): void {
   }
 }
 
+let pendingHistoryBroadcast: Promise<void> | null = null;
+
+function enqueueHistoryBroadcast(waitFor: Promise<unknown> | null, emit: () => void): void {
+  if (!waitFor && !pendingHistoryBroadcast) {
+    emit();
+    return;
+  }
+  const previous = pendingHistoryBroadcast ?? Promise.resolve();
+  const next = previous
+    .then(() => waitFor)
+    .then(() => { if (!disposed) emit(); }, () => { if (!disposed) emit(); })
+    .finally(() => { if (pendingHistoryBroadcast === next) pendingHistoryBroadcast = null; });
+  pendingHistoryBroadcast = next;
+}
+
 function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0], retryOf?: string): ReturnType<PanelHistory["record"]> {
-  // WHY: 定向插话或任务分拆路由到新会话时，SW 在剥离 dataBase64 进 PanelHistory 前确保目标 conversationId 名下写入 IDB Blob，避免目标会话读不到原图。
+  // WHY: 必须在用户图片 Blob 真正落盘 IDB 后再广播已剥离 dataBase64 的引用，否则其他侧栏立刻查 IDB 会读空且不会重试。
+  const blobWrites: Promise<void>[] = [];
+  const generatedThumbs = new Map<string, string>();
   if (item.kind === "user" && item.attachments?.length) {
     for (const att of item.attachments) {
       if (att.type === "image" && att.blobId && att.dataBase64) {
-        void writeUserAttachmentBlob(conversationId, { id: att.blobId, mimeType: att.mimeType, dataBase64: att.dataBase64, thumbnail: att.thumbnail }).catch(() => {});
+        const blobId = att.blobId;
+        blobWrites.push(
+          writeUserAttachmentBlob(conversationId, { id: blobId, mimeType: att.mimeType, dataBase64: att.dataBase64, thumbnail: att.thumbnail })
+            .then((saved) => { if (saved.thumbnail) generatedThumbs.set(blobId, saved.thumbnail); }, () => {}),
+        );
       }
     }
   }
@@ -2599,7 +2620,20 @@ function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0], 
       historyFlushDue = due;
     }
   }
-  broadcast({ kind: "history", entries: [entry] });
+  enqueueHistoryBroadcast(
+    blobWrites.length > 0 ? Promise.all(blobWrites) : null,
+    () => {
+      if (generatedThumbs.size > 0 && entry.item.kind === "user" && entry.item.attachments?.length) {
+        for (const att of entry.item.attachments) {
+          if (att.type === "image" && att.blobId && !att.thumbnail) {
+            const thumb = generatedThumbs.get(att.blobId);
+            if (thumb) att.thumbnail = thumb;
+          }
+        }
+      }
+      broadcast({ kind: "history", entries: [entry] });
+    },
+  );
 
   return entry;
 }
@@ -4199,6 +4233,12 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
   }
 
 function syncPanel(rawPort: chrome.runtime.Port, afterSeq?: number) {
+ if (pendingHistoryBroadcast) {
+  void pendingHistoryBroadcast.then(() => {
+   if (!disposed && connectedPanels.has(rawPort) && panelConversation(rawPort) === conversationId) syncPanel(rawPort, afterSeq);
+  });
+  return;
+ }
  reconcileControlRun();
 
  const port = {

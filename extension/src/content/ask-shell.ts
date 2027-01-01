@@ -8,6 +8,7 @@ import { isLabOn, PTT_LAB_KEY } from "../shared/voice-labs.js";
 import { PAGE_PICK_PORT } from "../../../shared/page-pick.js";
 import { DEFAULT_POINT_SHORTCUT, matchesPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY, type PointShortcut } from "../../../shared/point-mode.js";
 import { extensionAlive, tell } from "./alive.js";
+import { onPageChange } from "./page-change.js";
 import { readMainText } from "./read-main-text.js";
 import type { AskFullHandle, AskShellBridge } from "./ask.js";
 
@@ -157,6 +158,8 @@ export function bootAskShell(options?: AskShellOptions): void {
 
   let barOff = false;
   let pttLabEnabled = false;
+  let savedNotesStore: unknown = null;
+  let lastCheckedUrl = location.href;
   let pointShortcut: PointShortcut = { ...DEFAULT_POINT_SHORTCUT };
   let fullHandle: AskFullHandle | null = null;
   let loading: Promise<AskFullHandle> | null = null;
@@ -252,6 +255,7 @@ export function bootAskShell(options?: AskShellOptions): void {
     if (SELECTION_BAR_KEY in stored) barOff = isSelectionBarOff(stored[SELECTION_BAR_KEY]);
     if (POINT_SHORTCUT_KEY in stored) pointShortcut = parsePointShortcut(stored[POINT_SHORTCUT_KEY]);
     if (PTT_LAB_KEY in stored) pttLabEnabled = isLabOn(stored[PTT_LAB_KEY]);
+    if (PAGE_NOTES_STORAGE_KEY in stored) savedNotesStore = stored[PAGE_NOTES_STORAGE_KEY];
     if (BROWSE_ON_KEY in stored && isBrowseOn(stored[BROWSE_ON_KEY])) {
       if (!document.hidden) ensureBrowseLog();
       else document.addEventListener("visibilitychange", () => { if (!document.hidden) ensureBrowseLog(); }, { once: true, signal: listening.signal });
@@ -261,11 +265,18 @@ export function bootAskShell(options?: AskShellOptions): void {
       pttLabEnabled
       || isNudgeOn(stored[NUDGE_KEY])
       || Boolean(readFloatCard(stored[FLOAT_CARD_KEY])?.open)
-      || hasSavedNotesForPage(stored[PAGE_NOTES_STORAGE_KEY])
+      || hasSavedNotesForPage(savedNotesStore)
     ) {
       void loadFull().catch(() => {});
     }
   };
+
+  // WHY: SPA same-document navigations may land on a URL that already has saved page annotations; recheck before staying unloaded.
+  onPageChange(() => {
+    if (retired() || fullHandle || location.href === lastCheckedUrl) return;
+    lastCheckedUrl = location.href;
+    if (hasSavedNotesForPage(savedNotesStore)) void loadFull().catch(() => {});
+  }, shellOnly.signal);
 
   void chrome.storage.local.get([...WARM_KEYS]).then((stored) => checkWarmStorage({ [BROWSE_ON_KEY]: stored[BROWSE_ON_KEY], ...stored }), () => {});
 
