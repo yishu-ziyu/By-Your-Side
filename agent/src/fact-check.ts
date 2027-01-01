@@ -159,9 +159,9 @@ function isImage(value: unknown): value is ImageContent {
     && "mimeType" in value && typeof value.mimeType === "string" && /^image\/(png|jpeg|webp|gif)$/.test(value.mimeType);
 }
 
-const PAGE_CONTENT_URL_RE = /<page-content\b[^>]*\burl="(https?:\/\/[^"\s]+)"/gi;
-const FRESH_OBS_URL_RE = /\[FRESH PAGE OBSERVATION[^\n]*?\((https?:\/\/[^)\s]+)\)/gi;
-const FETCH_HEADER_URL_RE = /^(?:url|source|finalUrl)\s*:\s*(https?:\/\/\S+)/gim;
+const PAGE_CONTENT_BLOCK_RE = /<page-content\b([^>]*)>[\s\S]*?(?:<\/page-content>|$)/gi;
+const PAGE_CONTENT_URL_ATTR_RE = /\burl="(https?:\/\/[^"\s]+)"/i;
+const FRESH_OBS_URL_RE = /^\[FRESH PAGE OBSERVATION[^\n]*?\((https?:\/\/[^)\s]+)\)/gm;
 const SECONDARY_HOST_RE = /^(?:forum|forums|community|discuss|discussions|bbs|board|talk)\./i;
 const SECONDARY_PATH_RE = /\/(?:forum|forums|community|discuss|discussions|thread|threads|topic|topics|comments?|questions?|answers?|posts?|status|r\/[^/]+\/comments|t\/[^/]+|q\/\d+|p\/\d+|question\/\d+|issues?\/\d+)(?:\/|$|\?)/i;
 const PRIMARY_POLICY_PATH_RE = /(?:^|[./_-])(?:docs?|rules?|terms?|tos|legal|policy|policies|guidelines?|eligibility|official|faq|help|support|pricing|license|agreement|constitution|bylaws|handbook|spec|standard|regulations?)(?:$|[./_-])/i;
@@ -187,23 +187,52 @@ function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
-export function extractVisitedSourceUrls(text: string): string[] {
-  // WHY: 仅从宿主标记的已访问来源头（<page-content url>、FRESH PAGE OBSERVATION、fetch 元数据头及首行 URL）提取真实访问地址，绝不把社区评论正文中提及但未打开的官方链接当成已核查一手源。
-  const seen = new Set<string>();
-  const add = (candidate: string) => {
-    const normalized = normalizeHttpUrl(candidate);
-    if (normalized) seen.add(normalized);
-  };
-  const firstLine = text.split("\n", 1)[0]?.trim() ?? "";
-  if (/^https?:\/\/\S+$/i.test(firstLine)) add(firstLine);
-  for (const re of [PAGE_CONTENT_URL_RE, FRESH_OBS_URL_RE, FETCH_HEADER_URL_RE]) {
-    for (const match of text.matchAll(re)) add(match[1]!);
+function addNormalizedUrl(seen: Set<string>, candidate: unknown): void {
+  if (typeof candidate !== "string") return;
+  const normalized = normalizeHttpUrl(candidate);
+  if (normalized) seen.add(normalized);
+}
+
+function collectStructuredDetailsUrls(seen: Set<string>, details: unknown): void {
+  if (!details || typeof details !== "object") return;
+  const d = details as Record<string, unknown>;
+  addNormalizedUrl(seen, d.url);
+  addNormalizedUrl(seen, d.finalUrl);
+  if (d.page && typeof d.page === "object") addNormalizedUrl(seen, (d.page as Record<string, unknown>).url);
+  if (Array.isArray(d.steps)) {
+    for (const step of d.steps) {
+      if (!step || typeof step !== "object") continue;
+      const s = step as Record<string, unknown>;
+      if (s.error) continue;
+      if (s.read && typeof s.read === "object") addNormalizedUrl(seen, (s.read as Record<string, unknown>).url);
+      if (s.result && typeof s.result === "object") {
+        const res = s.result as Record<string, unknown>;
+        addNormalizedUrl(seen, res.url);
+        addNormalizedUrl(seen, res.finalUrl);
+      }
+    }
   }
+}
+
+export function extractVisitedSourceUrls(text: string): string[] {
+  // WHY: 仅从宿主外层可信信封（单行裸 URL、<page-content url> 开标签属性，以及剥离 <page-content> 正文后的 FRESH PAGE OBSERVATION 头）提取已访问地址，绝不扫描页面正文里的 Source:/url: 或引用链接。
+  const seen = new Set<string>();
+  const trimmed = text.trim();
+  if (/^https?:\/\/\S+$/i.test(trimmed)) {
+    addNormalizedUrl(seen, trimmed);
+    return [...seen];
+  }
+  const outerEnvelope = text.replace(PAGE_CONTENT_BLOCK_RE, (_full, attrs: string) => {
+    const urlMatch = PAGE_CONTENT_URL_ATTR_RE.exec(attrs);
+    if (urlMatch) addNormalizedUrl(seen, urlMatch[1]!);
+    return "";
+  });
+  for (const match of outerEnvelope.matchAll(FRESH_OBS_URL_RE)) addNormalizedUrl(seen, match[1]!);
   return [...seen];
 }
 
 export function collectVisitedUrlsFromMessages(
-  messages: ReadonlyArray<{ role?: string; content?: unknown; details?: unknown }>,
+  messages: ReadonlyArray<{ role?: string; content?: unknown; details?: unknown; isError?: boolean }>,
   extras: readonly (string | null | undefined)[] = [],
 ): string[] {
   const seen = new Set<string>();
@@ -213,10 +242,8 @@ export function collectVisitedUrlsFromMessages(
   }
   for (const message of messages) {
     if (message.role !== "toolResult" && message.role !== "user") continue;
-    const details = message.details;
-    if (details && typeof details === "object" && "url" in details && typeof (details as { url?: unknown }).url === "string") {
-      addText((details as { url: string }).url);
-    }
+    if (message.role === "toolResult" && message.isError === true) continue;
+    collectStructuredDetailsUrls(seen, message.details);
     addText(textOf(message.content));
   }
   return [...seen];

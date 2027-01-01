@@ -598,8 +598,17 @@ export function translationInPage(
     if (current.scope.url !== location.href) throw new Error('原文对应的网址已变化，未写入译文。');
     const groups = new Map<HTMLElement, Text[]>();
     for (const [element, saved] of current.scope.targets) {
-      const byParagraph = readParagraphs(element);
-      const nodes = byParagraph.get(element) ?? (byParagraph.size === 1 ? [...byParagraph.values()][0] : undefined);
+      const byParagraph = readParagraphs(element, true);
+      let nodes = byParagraph.get(element);
+      if (!nodes) {
+        const owners = [...byParagraph.entries()].filter(([owner]) => containsAcrossShadow(owner, element));
+        if (owners.length === 1) {
+          nodes = owners[0]![1];
+        } else if (saved.length) {
+          const matchedGroups = [...byParagraph.values()].filter(group => saved.some(s => group.includes(s.node)));
+          if (matchedGroups.length === 1) nodes = matchedGroups[0];
+        }
+      }
       if (!nodes || nodes.length !== saved.length || saved.some((s, i) => s.node !== nodes[i] || original(element, s.node, i) !== s.original)) throw new Error('原文段落已变化，未写入译文。');
       groups.set(element, nodes);
     }
@@ -720,6 +729,11 @@ export function translationInPage(
   };
   applyDisplay();
 
+  const ownsSegment = (element: HTMLElement, node: Text) => {
+    const owner = paragraphOf(node);
+    return owner === element || Boolean(owner && current.scope?.targets.has(element) && containsAcrossShadow(owner, element));
+  };
+
   if (command.action === 'apply') {
     const translations = new Map(command.translations!.map(t => [t.id, t.text]));
     const affected = [...current.blocks.values()].filter(b => inScope(b.element) && b.segments.some(s => translations.has(s.id)));
@@ -728,8 +742,7 @@ export function translationInPage(
     const unchanged = affected.filter(b => b.element.isConnected && b.segments.every(s => {
       if (!translations.has(s.id) || !s.node.isConnected || !b.element.contains(s.node)) return false;
       if (s.node.data !== (current.mode === 'translated' ? s.translation ?? s.original : s.original)) return false;
-      const owner = paragraphOf(s.node);
-      return owner === b.element || Boolean(owner && current.scope?.targets.has(b.element) && owner.contains(b.element));
+      return ownsSegment(b.element, s.node);
     }));
 
     if (unchanged.length < affected.length) current.dirty = true;
@@ -828,7 +841,7 @@ export function translationInPage(
     return picked;
   };
 
-  const asRead = (block: Block) => block.segments.every(s => s.node.isConnected && s.node.data === s.original && paragraphOf(s.node) === block.element);
+  const asRead = (block: Block) => block.segments.every(s => s.node.isConnected && s.node.data === s.original && ownsSegment(block.element, s.node));
 
   // WHY: the page may have hidden this text, or marked it not to be translated, since it was read; then it must not be sent to the model.
   const checkedBatch = () => {

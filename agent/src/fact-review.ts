@@ -58,10 +58,13 @@ export class FactReview {
     const startedAt = Date.now();
 
     try {
-      input.pageNow = knownPage ?? await this.readPage();
+      const livePage = knownPage === undefined ? await this.readPage() : null;
+      input.pageNow = knownPage ?? livePage?.text ?? "";
       if (!current() || run.streaming() || run.userHasPage()) return skip("busy");
       const problems = await checkFacts(side, model, input, AbortSignal.timeout(100_000));
-      const observedUrls = collectVisitedUrlsFromMessages(currentSlice, [run.snapshot()?.goalPage?.url, seen.text, input.pageNow]);
+      const knownFirstLine = knownPage?.split("\n", 1)[0]?.trim() ?? "";
+      const pageNowUrl = livePage?.url ?? (/^https?:\/\/\S+$/i.test(knownFirstLine) ? knownFirstLine : null);
+      const observedUrls = collectVisitedUrlsFromMessages(currentSlice, [run.snapshot()?.goalPage?.url, pageNowUrl]);
       const secondaryIssue = secondarySourceRuleIssue({ goals: [request], answer, urls: observedUrls });
       trace.recordAt(correlation, "fact_check", { ms: Date.now() - startedAt, problems: problems.length, findings: problems, pageNow: input.pageNow.length > 0, ...(secondaryIssue ? { secondarySourceAdvisory: true, secondaryUrls: secondaryIssue.urls } : {}), ...facts });
       const latestId = this.latestDelivery()?.id;
@@ -94,11 +97,12 @@ export class FactReview {
     return this.host.gate.heldDelivery() ?? this.host.run.snapshot()?.conversationContext?.latestDelivery;
   }
 
-  private async readPage(): Promise<string> {
+  private async readPage(): Promise<{ text: string; url: string | null }> {
     const page = this.host.page(), tabId = page?.tab() ?? null;
     const shown = page && tabId !== null ? await page.call("snapshot", { tabId }, 4_000).catch(() => null) : null;
-
-    return shown && typeof shown === "object" && "text" in shown && typeof shown.text === "string" ? shown.text : "";
+    const text = shown && typeof shown === "object" && "text" in shown && typeof shown.text === "string" ? shown.text : "";
+    const url = shown && typeof shown === "object" && "url" in shown && typeof shown.url === "string" ? shown.url : null;
+    return { text, url };
   }
 
   private async noteRevised(answer: string): Promise<void> {

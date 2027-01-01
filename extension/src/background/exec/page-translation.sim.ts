@@ -685,3 +685,26 @@ test("container with direct text alongside nested paragraph translates both dist
   await restore();
   assert.equal(box.textContent, "IntroductionImportant nested paragraph");
 });
+
+for (const mode of ["bilingual", "translated"] as const) {
+  test(`${mode}: inline target with direct text and nested paragraph binds cleanly across multiple paragraph groups`, async () => {
+    const desc = h("p", {}, "Article description");
+    const link = h("a", { ...inline, id: "selected", href: "/article" }, "Article title", desc);
+    const wrap = h("div", {}, link, " untouched sibling");
+    installFakePage(h("body", {}, wrap));
+
+    const { receipt, restore } = await runScopedTranslation(
+      { url: location.href, targets: ["#selected"] },
+      mode,
+      text => `译：${text}`,
+    );
+    assert.equal(receipt.remaining, 0);
+    assert.equal(receipt.translated, 2);
+    assert.ok(link.textContent.includes("译：Article title"));
+    assert.ok(desc.textContent.includes("译：Article description"));
+    assert.equal(wrap.textContent.includes("译： untouched sibling"), false);
+    assert.ok(wrap.textContent.includes("untouched sibling"));
+    await restore();
+    assert.equal(wrap.textContent, "Article titleArticle description untouched sibling");
+  });
+}

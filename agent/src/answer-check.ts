@@ -344,12 +344,12 @@ function truncatedEnumerationIssue(
 }
 
 function collectRunEvidenceUrls(
-  messages: ReadonlyArray<{ role?: string; content?: unknown; details?: unknown }>,
-  pageNow: string | null,
+  messages: ReadonlyArray<{ role?: string; content?: unknown; details?: unknown; isError?: boolean }>,
+  endedOnUrl: string | null,
   goalPage: TaskProgressSnapshot["goalPage"],
   observations?: GoalCheckInput["observations"],
 ): string[] {
-  const extras: Array<string | null | undefined> = [goalPage?.url, pageNow];
+  const extras: Array<string | null | undefined> = [goalPage?.url, endedOnUrl];
   for (const obs of observations ?? []) {
     if (!obs.earlier) extras.push(obs.text);
   }
@@ -580,11 +580,11 @@ export class AnswerCheck {
     return view;
   }
 
-  private currentRunMessages(eventMessages: AgentEndEvent["messages"]): ReadonlyArray<{ role?: string; toolName?: string; toolCallId?: string; content?: unknown; details?: unknown }> {
+  private currentRunMessages(eventMessages: AgentEndEvent["messages"]): ReadonlyArray<{ role?: string; toolName?: string; toolCallId?: string; content?: unknown; details?: unknown; isError?: boolean }> {
     const history = this.host.loop()?.agent.state.messages;
-    if (!history?.length) return eventMessages as ReadonlyArray<{ role?: string; toolName?: string; toolCallId?: string; content?: unknown; details?: unknown }>;
+    if (!history?.length) return eventMessages as ReadonlyArray<{ role?: string; toolName?: string; toolCallId?: string; content?: unknown; details?: unknown; isError?: boolean }>;
     const start = runStartIndex(history, this.host.run.goal());
-    return history.slice(start) as ReadonlyArray<{ role?: string; toolName?: string; toolCallId?: string; content?: unknown; details?: unknown }>;
+    return history.slice(start) as ReadonlyArray<{ role?: string; toolName?: string; toolCallId?: string; content?: unknown; details?: unknown; isError?: boolean }>;
   }
 
   private ruleBeforeModel(pass: Pass, reply: string, input?: GoalCheckInput | null): HostIssue | null {
@@ -610,7 +610,7 @@ export class AnswerCheck {
     }
 
     if (!this.secondarySourceRaised.has(runKey)) {
-      const urls = collectRunEvidenceUrls(runMessages, pass.pageNow, pass.snapshot?.goalPage, input?.observations);
+      const urls = collectRunEvidenceUrls(runMessages, pass.endedOn || null, pass.snapshot?.goalPage, input?.observations);
       const secondary = secondarySourceRuleIssue({ goals, answer: reply, urls });
       if (secondary) {
         this.secondarySourceRaised.add(runKey);
