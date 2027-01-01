@@ -110,6 +110,9 @@ async function runCase(c: Case) {
   const evidence: Record<string, unknown> = { case: c.name };
 
   try {
+    // WHY: 闲置不提前启动后台 offscreen 文档，须先打开侧栏唤醒扩展引擎，再挂载网络拦截与断点。
+    const panel = await rp.attach(await rp.openSidePanel());
+    await rp.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, panel);
     const offscreen = await until(async () => (await rp.targets()).find(t => t.url === `chrome-extension://${rp.extensionId}/inproc.html`), 30_000, "扩展内 agent 的 offscreen 文档");
     const offscreenSession = await rp.attach(offscreen.targetId);
 
@@ -158,9 +161,6 @@ async function runCase(c: Case) {
 
       await rp.cdp.send("Debugger.setBreakpoint", { location: spot('this.onSwitch(from,to,"fallback")'), condition: "(globalThis.__r2 = { at: Date.now(), stopped: this.stopped }), false" }, offscreenSession);
     }
-
-    const panel = await rp.attach(await rp.openSidePanel());
-    await rp.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, panel);
 
     const items = {
       inproc_model_config: { provider: "custom", modelId: "primary-model", baseUrl: `http://127.0.0.1:${siteAddress(main).port}/v1` },
