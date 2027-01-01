@@ -45,6 +45,7 @@ import { installPagePoint } from "./page-point.js";
 import type { ReadingRecord } from "../shared/reading-state.js";
 import type { AgentRunState, ClientMessage, ModelOption, PageContext, ServerMessage, TeamFrozenMember, TeamMemberPhase, TeamMemberView, ToolName } from "../../../shared/protocol.js";
 import { isPttPageMessage, PTT_LEVEL, PTT_TARGET, PTT_WARM, READING_VOICE, type ReadingVoiceMessage, type PttCapsuleAction, type PttCommand, type PttLevelMessage, type PttPageMessage, type PttReply } from "../shared/ptt.js";
+import { PTT_LAB_KEY, isLabOn } from "../shared/voice-labs.js";
 import { installPttCapsule } from "./ptt-capsule.js";
 import { readVoiceDictationKey } from "../shared/dictation-config.js";
 import { createVoiceCaptureSink } from "../shared/trace-store.js";
@@ -197,6 +198,7 @@ function followFocused(id: string): void {
   if (knownConversation(id)) void chrome.storage.local.set({ selectedConversationId: id });
   setVisibleConversationId(id);
   controller(id);
+  evictIdleControllers();
 }
 
 function pageSelection(windowId: number | undefined) {
@@ -237,6 +239,7 @@ function selectInPanel(port: chrome.runtime.Port, id: string): void {
   if (controllers.has(id) || summaryById.has(id) || (!conversationSummariesLoaded && knownStoredHistoryIds.has(id))) controller(id);
 
   if (port === focusedPanel) followFocused(id);
+  evictIdleControllers();
 }
 
 function focusPanel(port: chrome.runtime.Port): void {
@@ -327,7 +330,10 @@ const nudge = installNudge({
   act: (conversationId, text, card, context) => controller(conversationId).spoken(text, context, card),
 });
 
-installMemoryBackup(() => transport.ensureInprocPort(5_000));
+const memoryBackup = installMemoryBackup(
+  () => transport.ensureInprocPort(5_000),
+  () => { if (!connectedPanels.size) transport.noteIdleHint(); },
+);
 void migrateVoiceLabs().catch(() => {});
 void clearOrphanedOperationRules().catch(() => {});
 const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), shown: () => { const port = focusedPanel ?? [...connectedPanels].at(-1); return port ? panelConversation(port) : null; } });
@@ -414,6 +420,36 @@ function shouldInstantiateController(msg: ServerMessage, cid: string): boolean {
 }
 
 const controllers = new Map<string, ReturnType<typeof createConversationController>>();
+
+const MAX_IDLE_CONTROLLERS = 2;
+
+function canEvictController(id: string, c: ReturnType<typeof createConversationController>): boolean {
+  if (changingHistory) return false;
+  if (id === selectedConversationId || hasPanelSelecting(id)) return false;
+  if (busyConversations.has(id) || checkingConversations.has(id)) return false;
+  if (waitingRestoreIds.has(id)) return false;
+  const summary = summaryById.get(id);
+  if (summary && (summary.state !== "idle" || summary.waiting || summary.continuing)) return false;
+  return c.canEvict();
+}
+
+function evictIdleControllers(keep = MAX_IDLE_CONTROLLERS): void {
+  if (changingHistory) return;
+  const evictable: string[] = [];
+  for (const [id, c] of controllers) {
+    if (canEvictController(id, c)) evictable.push(id);
+  }
+  const excess = evictable.length - keep;
+  for (let i = 0; i < excess; i++) {
+    const id = evictable[i]!;
+    const c = controllers.get(id);
+    if (!c) continue;
+    controllers.delete(id);
+    latestModelInfo.delete(id);
+    unwatchFillUndo(id);
+    c.unload();
+  }
+}
 
 installDemonstrations(async tabId => {
   const active = await Promise.all([...controllers.values()].map(async controller =>
@@ -581,6 +617,7 @@ function handleConversationList(msg: Extract<ServerMessage, { type: "conversatio
   }).catch(() => {});
 
   broadcastConversations();
+  evictIdleControllers();
 }
 
 function handleConversationUpdated(msg: Extract<ServerMessage, { type: "conversation_updated" }>): void {
@@ -588,6 +625,10 @@ function handleConversationUpdated(msg: Extract<ServerMessage, { type: "conversa
   syncConversationTitle(msg.conversation.id, msg.conversation.title);
   controllers.get(msg.conversation.id)?.reconcileRun();
   broadcastToAllPanels({ kind: "server", msg });
+  if (msg.conversation.state === "idle") {
+    evictIdleControllers();
+    if (!connectedPanels.size) transport.noteIdleHint();
+  }
 }
 
 function handleHelloOk(msg: Extract<ServerMessage, { type: "hello_ok" }>): void {
@@ -612,7 +653,7 @@ const skillPackages = installSkillPackages({
 
 const transport = new Uplink({
  occupied: () => connectedPanels.size > 0 || busyConversations.size > 0 || checkingConversations.size > 0 ||
-   pendingClearChat.size > 0 || connector.busy() || reading.busy() || pagePoint.busy() ||
+   pendingClearChat.size > 0 || connector.busy() || reading.busy() || pagePoint.busy() || memoryBackup.busy() ||
    [...controllers.values()].some(c => c.running()) ||
    conversationSummaries.some(c => c.waiting || c.continuing || c.state !== "idle"),
  onSleep() {
@@ -620,6 +661,7 @@ const transport = new Uplink({
    helloSnapshot = null;
    latestModelInfo.clear();
    for (const c of controllers.values()) c.callbacks.onConnState("connecting");
+   evictIdleControllers();
  },
  onServerMessage(msg) {
    connector.receive(msg);
@@ -818,7 +860,13 @@ installLiveTabActivity(
 function controller(id: string) {
  let c = controllers.get(id);
 
- if (!c) { c = createConversationController(id); controllers.set(id,c); c.callbacks.onConnState(...connectionSnapshot);
+ if (c) {
+   controllers.delete(id);
+   controllers.set(id, c);
+   return c;
+ }
+
+ c = createConversationController(id); controllers.set(id,c); c.callbacks.onConnState(...connectionSnapshot);
  const summary = summaryById.get(id);
  if (summary) syncConversationTitle(id, summary.title);
 
@@ -829,7 +877,9 @@ function controller(id: string) {
      const instance = c;
      void instance.ready.then(() => { if (connectedPanels.has(port) && panelConversation(port) === id) instance.syncPanel(port); });
    }
- } }
+ }
+ void c.ready.finally(() => evictIdleControllers());
+ evictIdleControllers();
 
  return c;
 }
@@ -925,8 +975,8 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   if (routed.kind === "select_conversation" || routed.kind === "panel_window") return;
 
   if (routed.kind === "client" && routed.msg?.type === "voice") return;
-  // WHY: an unopened conversation can appear in the menu without a live controller.
-  if (routed.kind === "client" && routed.msg?.type === "conversation_delete") {
+  // WHY: an unopened or LRU-evicted conversation can appear in the menu without a live controller.
+  if (routed.kind === "client" && (routed.msg?.type === "conversation_delete" || routed.msg?.type === "conversation_rename")) {
     transport.sendClientMessage(routed.msg);
     return;
   }
@@ -961,7 +1011,6 @@ chrome.runtime.onConnect.addListener(port => {
  port.onDisconnect.addListener(() => {
    clearPanelInspection(port);
    const closedWindowId = panelWindow.get(port);
-   transport.touch();
    connectedPanels.delete(port); panelSelection.delete(port); panelWindow.delete(port);
 
    if (closedWindowId !== undefined) syncWindowVisibleConversation(closedWindowId);
@@ -971,7 +1020,8 @@ chrome.runtime.onConnect.addListener(port => {
    if (focusedPanel === port) { focusedPanel = undefined; const next = [...connectedPanels].at(-1); if (next) focusPanel(next); }
 
    publishPanelState();
-   if (!connectedPanels.size) { marginalia.stopAll(); edgePill.panel(false); } });
+   evictIdleControllers();
+   if (!connectedPanels.size) { marginalia.stopAll(); edgePill.panel(false); transport.noteIdleHint(); } });
  port.onMessage.addListener((raw: unknown) => { routePanelPortMessage(port, raw); });
 });
 
@@ -1387,17 +1437,24 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
  return true;
 });
 
+const PTT_WARM_THROTTLE_MS = 30_000;
+let lastPttWarmAt = -Infinity;
+let pttWarmPending = false;
+
 chrome.runtime.onMessage.addListener((raw: { type?: unknown } | undefined, sender) => {
  if (raw?.type !== PTT_WARM || sender.id !== chrome.runtime.id || sender.tab?.id == null) return;
+ if (pttWarmPending || Date.now() - lastPttWarmAt < PTT_WARM_THROTTLE_MS) return;
  const id = conversationForWindow(sender.tab.windowId);
- void readVoiceDictationKey().then(async ({ key }) => {
+ pttWarmPending = true;
+ // WHY: verify the PTT lab flag and dictation key before waking inproc so plain webpage selections never spin up the offscreen host.
+ void Promise.all([chrome.storage.local.get(PTT_LAB_KEY), readVoiceDictationKey()]).then(async ([stored, { key }]) => {
+  if (!isLabOn(stored[PTT_LAB_KEY]) || !key) return;
+  lastPttWarmAt = Date.now();
   if (!await transport.ready()) return;
   transport.sendClientMessage({ type: "warm_up", connection: true, conversationId: id });
-  if (key) {
-   pttVoice.prepare();
-   return chrome.runtime.sendMessage({ target: PTT_TARGET, phase: "warm" } satisfies PttCommand);
-  }
- }).catch(() => {});
+  pttVoice.prepare();
+  return chrome.runtime.sendMessage({ target: PTT_TARGET, phase: "warm" } satisfies PttCommand);
+ }).catch(() => {}).finally(() => { pttWarmPending = false; });
 });
 
 async function routeSpoken(tab: chrome.tabs.Tab, conversationId: string, text: string, pttId: string, turn: number): Promise<void> {
@@ -1857,7 +1914,11 @@ function noteRunSettle(conversationId: string, change: { busy?: boolean; checkin
 
   if (change.checking !== undefined) (change.checking ? checkingConversations.add(conversationId) : checkingConversations.delete(conversationId));
 
-  if (!busyConversations.size && !checkingConversations.size) detachSoon();
+  if (!busyConversations.size && !checkingConversations.size) {
+    detachSoon();
+    if (!connectedPanels.size) transport.noteIdleHint();
+  }
+  if (!busyConversations.has(conversationId) && !checkingConversations.has(conversationId)) evictIdleControllers();
 }
 
 function noteGoalCheck(conversationId: string, status: string, pageRead: boolean): void {
@@ -2028,6 +2089,8 @@ const historyReady = historyAreaCleaned.then(() => chrome.storage.local.get(hist
 
 let historyFlushTimer: ReturnType<typeof setTimeout> | undefined;
 let historyFlushDue = 0;
+let savingHistory = 0;
+let hydrated = false;
 let disposed = false;
 
 function hasPersistableHistory(): boolean {
@@ -2044,34 +2107,40 @@ async function saveHistory() {
  historyFlushTimer = undefined;
  if (disposed) return;
 
- const deletedDeliveryIds = panelHistory.deletedDeliveries();
+ savingHistory += 1;
+ try {
+  const deletedDeliveryIds = panelHistory.deletedDeliveries();
 
- if (!hasPersistableHistory() && !deletedDeliveryIds.length && !waitingExchanges.length) {
-  delete historyMeta[historyKey];
-  knownStoredHistoryIds.delete(conversationId);
-  waitingRestoreIds.delete(conversationId);
-  await Promise.all([
-   chrome.storage.local.remove(historyKey),
-   chrome.storage.session.remove(historyKey),
-   historyMetaLoaded ? chrome.storage.local.set({ [HISTORY_META_KEY]: historyMeta }) : Promise.resolve(),
-  ]);
+  if (!hasPersistableHistory() && !deletedDeliveryIds.length && !waitingExchanges.length) {
+   delete historyMeta[historyKey];
+   knownStoredHistoryIds.delete(conversationId);
+   waitingRestoreIds.delete(conversationId);
+   await Promise.all([
+    chrome.storage.local.remove(historyKey),
+    chrome.storage.session.remove(historyKey),
+    historyMetaLoaded ? chrome.storage.local.set({ [HISTORY_META_KEY]: historyMeta }) : Promise.resolve(),
+   ]);
 
-  return;
+   return;
+  }
+  const updatedAt = Date.now();
+  const stored: StoredPanelHistory = {
+   updatedAt,
+   entries: panelHistory.persistWindow(HISTORY_PERSIST_BUDGET_BYTES),
+   seqFloor: panelHistory.seqFloor(),
+   ...(deletedDeliveryIds.length ? { deletedDeliveryIds } : {}),
+   ...(waitingExchanges.length ? { waiting: waitingExchanges.map(item => ({ ...item, attachments: item.attachments.filter(file => file.type !== "image") })) } : {}),
+  };
+  historyMeta[historyKey] = waitingExchanges.length ? { updatedAt, hasWaiting: true } : { updatedAt };
+  knownStoredHistoryIds.add(conversationId);
+  if (waitingExchanges.length) waitingRestoreIds.add(conversationId);
+  else waitingRestoreIds.delete(conversationId);
+  await chrome.storage.local.set(historyMetaLoaded ? { [historyKey]: stored, [HISTORY_META_KEY]: historyMeta } : { [historyKey]: stored });
+  scheduleHistoryPrune();
+ } finally {
+  savingHistory -= 1;
+  if (!savingHistory && !disposed) evictIdleControllers();
  }
- const updatedAt = Date.now();
- const stored: StoredPanelHistory = {
-  updatedAt,
-  entries: panelHistory.persistWindow(HISTORY_PERSIST_BUDGET_BYTES),
-  seqFloor: panelHistory.seqFloor(),
-  ...(deletedDeliveryIds.length ? { deletedDeliveryIds } : {}),
-  ...(waitingExchanges.length ? { waiting: waitingExchanges.map(item => ({ ...item, attachments: item.attachments.filter(file => file.type !== "image") })) } : {}),
- };
- historyMeta[historyKey] = waitingExchanges.length ? { updatedAt, hasWaiting: true } : { updatedAt };
- knownStoredHistoryIds.add(conversationId);
- if (waitingExchanges.length) waitingRestoreIds.add(conversationId);
- else waitingRestoreIds.delete(conversationId);
- await chrome.storage.local.set(historyMetaLoaded ? { [historyKey]: stored, [HISTORY_META_KEY]: historyMeta } : { [historyKey]: stored });
- scheduleHistoryPrune();
 }
 
 function clearHistory(): void {
@@ -2125,6 +2194,26 @@ function finishSessionActivity(sid: string) {
   if (!isLeadSession(sid)) return;
   setConversationRunActivity(conversationId, null);
   softYield.clearConversation(conversationId);
+}
+
+function unload(): void {
+ if (historyFlushTimer) {
+  clearTimeout(historyFlushTimer);
+  historyFlushTimer = undefined;
+ }
+ rememberRequestWindow(conversationId);
+ disposed = true;
+ cancelHandbackCapture();
+ cancelDrainingTakeover();
+ panelHistory.clear();
+ goneRetries.clear();
+ pendingRetries = new WeakMap();
+ executionEpochs.clear();
+ abortedRuns.clear();
+ statusBySession.clear();
+ activityBySession.clear();
+ gazeTabs.clear();
+ gazeQueue.clear();
 }
 
 function dispose(): void {
@@ -4183,7 +4272,11 @@ async function noteExchange(item: WaitingExchange): Promise<void> {
   flushHistory();
 }
 
-return { importReading, tellRestored: () => { void historyReady.then(() => restoredExchanges.splice(0).forEach(tellAssistant)); }, noteExchange, clearHistory, dispose, noteHelloOk, reconcileRun: reconcileControlRun, needsControlBanner: () => !controlHydrated || pageIsYours(), isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
+const ready = Promise.all([controlReady, historyReady]).finally(() => {
+  hydrated = true;
+});
+
+return { importReading, tellRestored: () => { void historyReady.then(() => restoredExchanges.splice(0).forEach(tellAssistant)); }, noteExchange, clearHistory, dispose, unload, canEvict: () => !disposed && hydrated && !savingHistory && !historyFlushTimer && lastStatus === "idle" && ![...statusBySession.values()].some((state) => state !== "idle") && !gate.isUser() && !pageIsYours() && exchange.state.phase === "idle" && !remoteControl && !waitingExchanges.length && !restoredExchanges.length, noteHelloOk, reconcileRun: reconcileControlRun, needsControlBanner: () => !controlHydrated || pageIsYours(), isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
 edgeAction: async (runId: string, text?: string, windowId?: number) => {
   const context = text ? (await attachPageContext({ type:"steer" as const, text, context:undefined as PageContext | undefined },windowId)).context : undefined;
   const view = lastTaskViews.get(conversationId);
@@ -4208,6 +4301,6 @@ worksOn: isControllerWorkingOnTab,
 pauseFromPage: (tabId: number) => { softYield.clearTab(tabId); void handleTakeover(tabId); if (!exchange.wait) requestPanelControl("pause", tabId); },
 voiceInput:async(input:import('../../../shared/voice.js').VoiceInputContext)=>{const enriched=await attachPageContext({type:'user_message',text:'',spoken:true,context:input.context,attachments:input.attachments});
 
-return {context:enriched.context,attachments:enriched.attachments};}, ready: Promise.all([controlReady, historyReady]) };
+return {context:enriched.context,attachments:enriched.attachments};}, ready };
 
 }

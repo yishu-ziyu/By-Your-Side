@@ -42,7 +42,7 @@ Object.assign(globalThis, {
   },
 });
 
-const { screenshot } = await import("./screenshot.js");
+const { parsePngHeaderPixels, screenshot } = await import("./screenshot.js");
 const { setWorkingTab } = await import("../state.js");
 
 async function shoot(params: Parameters<typeof screenshot>[0] = {}, change: Partial<typeof page> = {}) {
@@ -131,4 +131,64 @@ test("拍图失败改用备用办法：双指放大和视口取整都能对上�
   assert.deepEqual([pinched.shot.source, pinched.shot.pixelWidth, pinched.shot.coordinates?.pixelsPerCssPixel, pinched.shot.coordinates?.origin], ["visible-tab", 1800, 4, { x: 100, y: 350 }]);
   const rounded = await shoot({}, { broken: true, zoom: 2, dpr: 4, width: 451, height: 400, lost: [2, 0] });
   assert.deepEqual([rounded.shot.source, rounded.shot.pixelWidth], ["visible-tab", 1802]);
+});
+
+test("PNG IHDR 头部直读宽高，跳过 createImageBitmap 二次全图解码；非 PNG 回退解码", async () => {
+  const makePngBase64 = (width: number, height: number) => {
+    const bytes = new Uint8Array(29);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(8, 13, false);
+    view.setUint32(12, 0x49484452, false);
+    view.setUint32(16, width, false);
+    view.setUint32(20, height, false);
+    return btoa(String.fromCharCode(...bytes));
+  };
+
+  assert.deepEqual(parsePngHeaderPixels(`data:image/png;base64,${makePngBase64(1920, 1080)}`), { width: 1920, height: 1080 });
+  assert.equal(parsePngHeaderPixels(`data:image/png;base64,${image(900, 800)}`), null);
+  assert.equal(parsePngHeaderPixels(`data:image/png;base64,${makePngBase64(0, 100)}`), null);
+
+  let decodeCalls = 0;
+  const origDecode = globalThis.createImageBitmap;
+  const origSend = chrome.debugger.sendCommand;
+  const origCanvas = globalThis.OffscreenCanvas;
+  globalThis.createImageBitmap = (async (blob: Blob) => {
+    decodeCalls += 1;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return { width: view.getUint32(16, false), height: view.getUint32(20, false), close() {} };
+    }
+    return origDecode(blob);
+  }) as typeof createImageBitmap;
+  globalThis.OffscreenCanvas = class {
+    constructor(readonly width: number, readonly height: number) {}
+    getContext() { return { drawImage: (_image: unknown, ...at: number[]) => { draws.push(at); } }; }
+    async convertToBlob() {
+      const bin = atob(makePngBase64(this.width, this.height));
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return new Blob([out], { type: "image/png" });
+    }
+  } as unknown as typeof OffscreenCanvas;
+  chrome.debugger.sendCommand = (async (_target: unknown, method: string, params: { clip?: Region; captureBeyondViewport?: boolean }) => {
+    if (method === "Page.captureScreenshot") return { data: makePngBase64(1800, 1600) };
+    return origSend(_target as never, method, params);
+  }) as typeof chrome.debugger.sendCommand;
+
+  try {
+    const raw = await shoot({ scale: "raw" });
+    assert.deepEqual([raw.shot.pixelWidth, raw.shot.pixelHeight], [1800, 1600]);
+    assert.equal(decodeCalls, 0, "real PNG screenshot without crop must not invoke createImageBitmap");
+
+    decodeCalls = 0;
+    const scaled = await shoot({ scale: "css" });
+    assert.deepEqual([scaled.shot.pixelWidth, scaled.shot.pixelHeight], [900, 800]);
+    assert.equal(decodeCalls, 1, "cropped PNG must decode only once in cropRegion and read IHDR in buildResult");
+  } finally {
+    globalThis.createImageBitmap = origDecode;
+    globalThis.OffscreenCanvas = origCanvas;
+    chrome.debugger.sendCommand = origSend;
+  }
 });

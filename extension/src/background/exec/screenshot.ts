@@ -68,7 +68,37 @@ async function decodePng(dataUrl: string): Promise<ImageBitmap> {
   return createImageBitmap(new Blob([bytes], { type: "image/png" }));
 }
 
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+export function parsePngHeaderPixels(dataUrl: string): { width: number; height: number } | null {
+  const comma = dataUrl.indexOf(",");
+  const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+  // WHY: reading only the first 24 bytes (32 base64 chars) avoids decoding an entire multi-megabyte PNG just to read IHDR dimensions.
+  const prefix = b64.slice(0, 64).replace(/\s+/g, "");
+  if (prefix.length < 32) return null;
+  let bin: string;
+  try {
+    bin = atob(prefix.slice(0, 32));
+  } catch {
+    return null;
+  }
+  if (bin.length < 24) return null;
+  const bytes = new Uint8Array(24);
+  for (let i = 0; i < 24; i++) bytes[i] = bin.charCodeAt(i);
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+  }
+  const view = new DataView(bytes.buffer);
+  if (view.getUint32(8, false) !== 13 || view.getUint32(12, false) !== 0x49484452) return null;
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (width <= 0 || height <= 0 || width > 0x7fffffff || height > 0x7fffffff) return null;
+  return { width, height };
+}
+
 async function pngPixels(dataUrl: string): Promise<{ width: number; height: number }> {
+  const header = parsePngHeaderPixels(dataUrl);
+  if (header) return header;
   try {
     const bmp = await decodePng(dataUrl);
     const size = { width: bmp.width, height: bmp.height };
@@ -85,6 +115,16 @@ async function pngPixels(dataUrl: string): Promise<{ width: number; height: numb
 type CaptureRegion = { x: number; y: number; width: number; height: number };
 
 async function cropRegion(dataUrl: string, captured: CaptureRegion, requested: CaptureRegion, density: number, outputDensity = density, tolerance = 1): Promise<string> {
+  if (outputDensity === density && insideRegion(requested, captured)) {
+    const header = parsePngHeaderPixels(dataUrl);
+    if (header) {
+      if (Math.abs(header.width - captured.width * density) > tolerance || Math.abs(header.height - captured.height * density) > tolerance) {
+        throw new Error("真实截图尺寸与捕获区域不符，无法安全裁切，请重拍");
+      }
+      if (Math.abs(header.width - requested.width * density) <= 1 && Math.abs(header.height - requested.height * density) <= 1) return dataUrl;
+    }
+  }
+
   const bitmap = await decodePng(dataUrl);
 
   try {

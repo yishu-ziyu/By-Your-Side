@@ -331,3 +331,86 @@ test("opfs-fs: worker 中断后 confirmsAppend 精确恢复 + 外部 release_all
     else (globalThis as Record<string, unknown>).chrome = prevChrome;
   }
 });
+
+test("opfs-fs: 独立 buffer 走 Transferable 零拷贝、不 detach 调用方共享 buffer、detach 后中断恢复与未写入拒绝", async () => {
+  const storage = new MockOpfsStorage();
+  const transfers: number[] = [];
+  let mode: "ok" | "crash-after-write" | "crash-before-write" = "ok";
+
+  const makeTransferWorker = () => {
+    const listeners = { onmessage: null as ((ev: MessageEvent<OpfsWorkerEvent>) => void) | null, onerror: null as ((ev: { message: string }) => void) | null };
+    let terminated = false;
+    const handler = createOpfsWorkerHandler(
+      (event) => {
+        if (terminated) return;
+        if (mode === "crash-after-write" && "appendOffset" in event) {
+          queueMicrotask(() => listeners.onmessage?.({ data: event } as MessageEvent<OpfsWorkerEvent>));
+          return;
+        }
+        if (mode === "crash-after-write" && !("appendOffset" in event)) {
+          queueMicrotask(() => listeners.onerror?.({ message: "crash after write" }));
+          return;
+        }
+        queueMicrotask(() => listeners.onmessage?.({ data: event } as MessageEvent<OpfsWorkerEvent>));
+      },
+      { maxHandles: 4, idleCloseMs: 5_000, getRoot: async () => storage.root() },
+    );
+    return {
+      get onmessage() { return listeners.onmessage; },
+      set onmessage(fn) { listeners.onmessage = fn; },
+      get onerror() { return listeners.onerror; },
+      set onerror(fn) { listeners.onerror = fn; },
+      postMessage(req: OpfsWorkerRequest, transfer?: Transferable[]) {
+        if (terminated) return;
+        transfers.push(transfer?.length ?? 0);
+        // WHY: structuredClone with transfer detaches the sender's ArrayBuffer just like a real browser Worker.
+        const delivered = transfer?.length ? structuredClone(req, { transfer }) : structuredClone(req);
+        if (mode === "crash-before-write" && delivered.op === "append") {
+          const offset = storage.files.get(delivered.path)?.byteLength ?? 0;
+          queueMicrotask(() => {
+            listeners.onmessage?.({ data: { id: delivered.id, appendOffset: offset } } as MessageEvent<OpfsWorkerEvent>);
+            listeners.onerror?.({ message: "crash before write" });
+          });
+          return;
+        }
+        void handler.dispatch(delivered);
+      },
+      terminate() {
+        terminated = true;
+        handler.closeAllHandles();
+      },
+    } as unknown as Worker;
+  };
+
+  const fs = createOpfsFileSystem({
+    getRoot: async () => storage.root(),
+    createWorker: makeTransferWorker,
+    registerMessageListener: false,
+  });
+
+  const wStr = await fs.writeFile("/pi-durable/t1/a.jsonl", "hello-str\n", BACKGROUND_CONTEXT);
+  assert.equal(wStr.ok, true);
+  assert.equal(transfers.at(-1), 1, "writeFile(string) must transfer its owned ArrayBuffer");
+
+  const shared = new Uint8Array([1, 2, 3, 4, 5, 6]);
+  const sliceView = shared.subarray(1, 5);
+  const wBin = await fs.writeFile("/pi-durable/t1/b.bin", sliceView, BACKGROUND_CONTEXT);
+  assert.equal(wBin.ok, true);
+  assert.equal(transfers.at(-1), 0, "writeFile(Uint8Array) must not transfer caller-owned buffer");
+  assert.deepEqual([...shared], [1, 2, 3, 4, 5, 6], "caller buffer must stay attached and intact");
+
+  const appendBin = new Uint8Array([65, 66, 67, 10]);
+  const aBin = await fs.appendFile("/pi-durable/t1/a.jsonl", appendBin, BACKGROUND_CONTEXT);
+  assert.equal(aBin.ok, true);
+  assert.equal(transfers.at(-1), 1, "appendFile(Uint8Array) slices an owned copy and transfers it");
+  assert.deepEqual([...appendBin], [65, 66, 67, 10], "caller append Uint8Array must stay intact");
+
+  mode = "crash-after-write";
+  const recovered = await fs.appendFile("/pi-durable/t1/a.jsonl", "detached-ok\n", BACKGROUND_CONTEXT);
+  assert.equal(recovered.ok, true, "confirmsAppend must recover via hash even after transfer detached sender buffer");
+  assert.equal(transfers.at(-1), 1);
+
+  mode = "crash-before-write";
+  const lost = await fs.appendFile("/pi-durable/t1/a.jsonl", "never-landed\n", BACKGROUND_CONTEXT);
+  assert.equal(lost.ok, false, "confirmsAppend must reject when worker crashed before writing bytes");
+});

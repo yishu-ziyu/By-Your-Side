@@ -290,3 +290,301 @@ test("休眠前等待保存，并在保存期间重新核对任务和接管", as
   assert.equal(await app.manager.prepareSleep(), true);
   app.manager.dispose();
 });
+
+test("P1: 冷启动预恢复串行限流为 1，旧版探测写回 continuing:false 后即刻卸载释放", async () => {
+  const now = Date.now();
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const disposed: string[] = [];
+  const flushed: string[] = [];
+  const watch = savedWatch(now);
+  let catalog: ConversationSummary[] = [
+    saved("default"),
+    { ...saved("legacy-1"), runId: "run-1" },
+    { ...saved("legacy-2"), runId: "run-2" },
+    { ...saved("legacy-3"), runId: "run-3" },
+    { ...saved("c-continuation"), runId: "run-cont" },
+  ];
+
+  const manager = new ConversationManager(
+    async (id) => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      inFlight -= 1;
+      const base = runtime({ persisted: id === "c-continuation" ? watch : null });
+      return {
+        ...base,
+        session: { ...base.session, flushPersistence: async () => { flushed.push(id); } },
+        dispose() { disposed.push(id); },
+      } as never;
+    },
+    () => {},
+    { load: () => structuredClone(catalog), save(next) { catalog = structuredClone(next); }, saveReading() {} },
+  );
+  manager.continuationEnabled = () => true;
+
+  await manager.ensureDefault();
+  assert.equal(maxConcurrent, 1, "冷启动预恢复必须串行（并发度 1）避免反序列化尖峰叠加");
+  assert.deepEqual(disposed.sort(), ["legacy-1", "legacy-2", "legacy-3"], "写回 continuing:false 的旧探测会话应即刻释放");
+  assert.deepEqual(flushed.sort(), ["legacy-1", "legacy-2", "legacy-3"], "卸载旧探测会话前应完成持久化落盘");
+  assert.deepEqual(manager.list().map(c => c.id).sort(), ["c-continuation", "default"], "仅默认会话与真实监听会话保留在内存中");
+  for (const id of ["legacy-1", "legacy-2", "legacy-3"]) {
+    assert.equal(catalog.find(c => c.id === id)?.continuing, false, `${id} 应在目录中持久化 continuing:false`);
+  }
+  assert.equal(catalog.find(c => c.id === "c-continuation")?.continuing, true);
+  manager.dispose();
+});
+
+test("P1: 运行期非活跃 idle 会话按 LRU=2 驱逐，保留活跃与选中会话并支持透明重开 default", async () => {
+  const now = Date.now();
+  const opened: string[] = [];
+  const disposed: string[] = [];
+  const flushed: string[] = [];
+  let storeLoads = 0;
+  let catalog: ConversationSummary[] = [
+    saved("default"),
+    { ...saved("c-watch"), runId: "run-watch", continuing: true },
+    { ...saved("c-interrupted"), runId: "run-int" },
+    ...["c1", "c2", "c3", "c4"].map(id => ({ ...saved(id), continuing: false })),
+  ];
+  const watch = { ...savedWatch(now), conversationId: "c-watch", runId: "run-watch" };
+  const persistedById = new Map<string, TaskProgressSnapshot>([
+    ["c-watch", watch],
+    ["c-interrupted", {
+      conversationId: "c-interrupted", observedAt: now, state: "running", goal: "中断任务", startedAt: now - 5000,
+      runId: "run-int", active: [], lastAction: null, successVerified: false, results: [],
+      recoveryInput: { requirements: ["中断任务"], attachmentKeys: [] },
+    }],
+    ["default", {
+      conversationId: "default", observedAt: now, state: "idle", goal: "默认历史任务", startedAt: now - 9000,
+      runId: "run-default", active: [], lastAction: null, successVerified: false, results: [],
+    }],
+  ]);
+
+  const manager = new ConversationManager(
+    async (id) => {
+      opened.push(id);
+      const base = runtime({ persisted: persistedById.get(id) ?? null });
+      return {
+        ...base,
+        session: { ...base.session, flushPersistence: async () => { flushed.push(id); } },
+        dispose() { disposed.push(id); },
+      } as never;
+    },
+    () => {},
+    { load: () => { storeLoads += 1; return structuredClone(catalog); }, save(next) { catalog = structuredClone(next); }, saveReading() {} },
+  );
+  manager.taskRecords = new TaskRecordStore();
+  await manager.taskRecords.put({
+    id: "t-int", originConversationId: "c-interrupted", executionConversationId: "c-interrupted",
+    runId: "run-int", goal: "中断任务", revision: 0, controlVersion: 1, state: "running", updatedAt: now,
+  });
+  await manager.taskRecords.put({
+    id: "t-default", originConversationId: "default", executionConversationId: "default",
+    runId: "run-default", goal: "默认历史任务", revision: 0, controlVersion: 4, state: "completed", updatedAt: now - 50,
+  });
+  manager.continuationEnabled = () => true;
+
+  await manager.ensureDefault();
+  assert.equal(storeLoads, 1);
+
+  await manager.handleMessage({ type: "task_view_query", conversationId: "default", requestId: "sel-0" });
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c1", requestId: "sel-1" });
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c2", requestId: "sel-2" });
+  assert.deepEqual(disposed, [], "选中会话之外仅 2 个 idle 会话时不应驱逐");
+
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c3", requestId: "sel-3" });
+  assert.deepEqual(disposed, ["default"], "超过 LRU=2 应先卸载最久未用的 idle 会话 default");
+  assert.deepEqual(flushed, ["default"], "卸载前必须先调用 flushPersistence");
+  assert.ok(manager.get("c-watch") && manager.get("c-interrupted"), "监听与中断会话绝不能被 LRU 驱逐");
+  assert.equal(manager.catalog().length, 7, "已卸载会话必须继续保留在目录中");
+
+  manager.renameConversation("default", "改名后的默认会话");
+
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c4", requestId: "sel-4" });
+  assert.deepEqual(disposed, ["default", "c1"], "切到 c4 应驱逐 c1，保留 c2 与 c3");
+
+  const openedBeforeInstantSwitch = opened.length;
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c3", requestId: "sel-3-hit" });
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c4", requestId: "sel-4-hit" });
+  assert.equal(opened.length, openedBeforeInstantSwitch, "最近 2 个非活跃 idle 会话切换应零重开瞬切");
+
+  await manager.handleMessage({ type: "task_view_query", conversationId: "default", requestId: "sel-default-reopen" });
+  assert.equal(storeLoads, 1, "重开被驱逐的 default 不得重新触发整库冷启动恢复");
+  assert.ok(manager.get("default"), "切回 default 应透明重开");
+  assert.equal(manager.get("default")?.summary.title, "改名后的默认会话", "重开应保留卸载期间的改名");
+  assert.equal(manager.getTaskProgress("default")?.runId, "run-default", "重开应完整恢复持久化任务进度");
+  assert.equal(manager.getTaskProgress("default")?.controlVersion, 4, "重开应保持控制版本单调不回退");
+  assert.deepEqual(disposed, ["default", "c1", "c2"], "重开 default 后应驱逐最旧的 c2");
+  manager.dispose();
+});
+
+test("P1: 卸载前 flushPersistence 期间被重新选中，自动中止卸载不释放运行时", async () => {
+  const disposed: string[] = [];
+  let releaseFlush!: () => void;
+  let flushEntered!: () => void;
+  const flushStarted = new Promise<void>(resolve => { flushEntered = resolve; });
+  const flushGate = new Promise<void>(resolve => { releaseFlush = resolve; });
+
+  const manager = new ConversationManager(
+    async (id) => {
+      const base = runtime();
+      return {
+        ...base,
+        session: {
+          ...base.session,
+          flushPersistence: id === "default"
+            ? async () => { flushEntered(); await flushGate; }
+            : async () => {},
+        },
+        dispose() { disposed.push(id); },
+      } as never;
+    },
+    () => {},
+    { load: () => [saved("default"), saved("c1"), saved("c2"), saved("c3")], save() {}, saveReading() {} },
+  );
+
+  await manager.ensureDefault();
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c1", requestId: "r1" });
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c2", requestId: "r2" });
+
+  const switchingToC3 = manager.handleMessage({ type: "task_view_query", conversationId: "c3", requestId: "r3" });
+  await flushStarted;
+  await manager.handleMessage({ type: "task_view_query", conversationId: "default", requestId: "r-back" });
+  releaseFlush();
+  await switchingToC3;
+
+  assert.ok(!disposed.includes("default"), "flush 期间被切回的 default 不得被误卸载");
+  assert.ok(manager.get("default"), "切回后 default 运行时必须保持存活");
+  manager.dispose();
+});
+
+test("P1: 经 conversation_create 创建后被 LRU 驱逐再删除，重放原 requestId 仍不可复活", async () => {
+  const emitted: ServerMessage[] = [];
+  const manager = new ConversationManager(
+    async () => runtime() as never,
+    msg => emitted.push(msg),
+    { load: () => [], save() {}, saveReading() {} },
+  );
+  await manager.ensureDefault();
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-a", title: "会话A" });
+  const idA = manager.catalog().find(c => c.title === "会话A")!.id;
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-b", title: "会话B" });
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-c", title: "会话C" });
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-d", title: "会话D" });
+  assert.equal(manager.get(idA), undefined, "最旧的会话A应已被 LRU 驱逐到 unopened");
+
+  await manager.deleteConversation(idA);
+  emitted.length = 0;
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-a", title: "会话A" });
+  assert.equal(emitted.some(m => m.type === "conversation_created"), false, "删除被驱逐会话后重放原创建请求不得复活");
+  assert.equal(manager.catalog().some(c => c.id === idA), false);
+  manager.dispose();
+});
+
+test("P1: 语音 resumeReadOnly=status 查询已被 LRU 驱逐的目标会话时按需透明重开并回答", async () => {
+  const now = Date.now();
+  let composedFacts = "";
+  const persistedDefault: TaskProgressSnapshot = {
+    conversationId: "default", observedAt: now, state: "idle", goal: "历史查价任务", startedAt: now - 5000,
+    runId: "run-price", active: [], lastAction: null, successVerified: false, results: [],
+  };
+  const manager = new ConversationManager(
+    async (id) => {
+      const base = runtime({ persisted: id === "default" ? persistedDefault : null });
+      return {
+        ...base,
+        session: {
+          ...base.session,
+          voiceTaskEvidence: (snap: TaskProgressSnapshot) => ({ goal: snap.goal, runId: snap.runId }),
+          composeUserDelivery: async (input: { facts: string }) => {
+            composedFacts = input.facts;
+            return "历史查价任务已完成。";
+          },
+        },
+      } as never;
+    },
+    () => {},
+    { load: () => [saved("default"), saved("c1"), saved("c2"), saved("c3")], save() {}, saveReading() {} },
+  );
+
+  await manager.ensureDefault();
+  await manager.handleMessage({ type: "task_view_query", conversationId: "default", requestId: "s0" });
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c1", requestId: "s1" });
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c2", requestId: "s2" });
+  await manager.handleMessage({ type: "task_view_query", conversationId: "c3", requestId: "s3" });
+  assert.equal(manager.get("default"), undefined, "default 应已被 LRU 驱逐至 unopened");
+
+  const result = await manager.routeVoiceInput("c3", "刚才那个查价怎么样了", () => true, {
+    voiceId: "v1",
+    turn: 2,
+    requestId: "vr-status",
+    runId: null,
+    resumeReadOnly: "status",
+    resumeTargetId: "default",
+  });
+
+  assert.equal(result.kind, "none", "应成功透明重开并回答状态，而非返回 clarify 不可用");
+  assert.equal(result.resumeReadOnly, "status");
+  assert.equal(result.spokenText, "历史查价任务已完成。");
+  assert.ok(composedFacts.includes("历史查价任务"), "重开后应向语音答复提供已恢复的目标任务事实");
+  assert.ok(manager.get("default"), "查询后 default 应已透明重开");
+  manager.dispose();
+});
+
+test("P1: 带 reading 的 conversation_create 在导入未完成期间不被并发新建会话 LRU 驱逐且正常回执", async () => {
+  const events: Array<{ type: string; requestId?: string; conversationId?: string }> = [];
+  let releaseImport!: () => void;
+  const importGate = new Promise<void>(resolve => { releaseImport = resolve; });
+  let importStarted!: () => void;
+  const waitImportStarted = new Promise<void>(resolve => { importStarted = resolve; });
+  const savedReadings: string[] = [];
+  let index: ConversationSummary[] = [];
+
+  const manager = new ConversationManager(
+    async () => {
+      const rt = runtime();
+      return {
+        ...rt,
+        session: {
+          ...rt.session,
+          importReading: async () => {
+            importStarted();
+            await importGate;
+          },
+        },
+      } as never;
+    },
+    (event) => { events.push(event as { type: string; requestId?: string; conversationId?: string }); },
+    {
+      load: () => index,
+      save(next) { index = next; },
+      saveReading(id) { savedReadings.push(id); },
+    },
+  );
+
+  await manager.ensureDefault();
+  const reading = {
+    threadId: "t-create",
+    source: { tabId: 1, url: "https://example.com/a", title: "示例", text: "正文", surrounding: "上下文", truncated: false },
+    turns: [{ question: "问", answer: "答", state: "done" as const }],
+  };
+
+  const createWithReading = manager.handleMessage({ type: "conversation_create", requestId: "req-reading", title: "划词续聊", reading });
+  await waitImportStarted;
+  const retrySameRequest = manager.handleMessage({ type: "conversation_create", requestId: "req-reading", title: "划词续聊", reading });
+
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-other-1", title: "其他 1" });
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-other-2", title: "其他 2" });
+  await manager.handleMessage({ type: "conversation_create", requestId: "req-other-3", title: "其他 3" });
+
+  releaseImport();
+  await Promise.all([createWithReading, retrySameRequest]);
+
+  const createdEvents = events.filter(e => e.type === "conversation_created" && e.requestId === "req-reading");
+  assert.equal(createdEvents.length, 2, `初次创建与并发重试都应收到 conversation_created 回执，实际 ${createdEvents.length}`);
+  assert.equal(createdEvents[0]?.conversationId, createdEvents[1]?.conversationId);
+  assert.equal(savedReadings.length, 1, "阅读上下文应落盘一次");
+  manager.dispose();
+});

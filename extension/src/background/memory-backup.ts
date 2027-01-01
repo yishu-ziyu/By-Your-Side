@@ -13,6 +13,8 @@ const RETRY_KEY = "memory_backup_retry";
 const UI_DISABLED_KEY = "memory_backup_ui_disabled";
 
 let prepareDocument: () => Promise<boolean>;
+let onBackupIdle: (() => void) | undefined;
+let activeBackups = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let running: Promise<void> = Promise.resolve();
 
@@ -132,36 +134,42 @@ async function cancelPreviousBackup(): Promise<void> {
 }
 
 async function writeBackup(): Promise<void> {
-  await cancelPreviousBackup();
-  const backup = await collectBackup();
-  if (!Object.keys(backup.documents).length && !(await chrome.storage.local.get(BACKUP_LAST_KEY))[BACKUP_LAST_KEY]) return;
-  const filename = backupFileName(await installAt());
-  const hideUi = typeof chrome.downloads.setUiOptions === "function";
-
-  const text = backupDownloadText(JSON.stringify(backup));
-  const bytes = new TextEncoder().encode(text).byteLength;
-  const { url, release } = await openBackupBlob(text);
+  activeBackups += 1;
   try {
-    if (hideUi) {
-      await chrome.storage.local.set({ [UI_DISABLED_KEY]: true });
-      await chrome.downloads.setUiOptions({ enabled: false }).catch(() => {});
-    }
-    const id = await startBackupDownload({ url, filename, conflictAction: "overwrite", saveAs: false });
-    await settled(id);
-    let [item] = await chrome.downloads.search({ id }).catch(() => []);
-    if (item?.state === "in_progress") {
-      await chrome.downloads.cancel(id).catch(() => {});
+    await cancelPreviousBackup();
+    const backup = await collectBackup();
+    if (!Object.keys(backup.documents).length && !(await chrome.storage.local.get(BACKUP_LAST_KEY))[BACKUP_LAST_KEY]) return;
+    const filename = backupFileName(await installAt());
+    const hideUi = typeof chrome.downloads.setUiOptions === "function";
+
+    const text = backupDownloadText(JSON.stringify(backup));
+    const bytes = new TextEncoder().encode(text).byteLength;
+    const { url, release } = await openBackupBlob(text);
+    try {
+      if (hideUi) {
+        await chrome.storage.local.set({ [UI_DISABLED_KEY]: true });
+        await chrome.downloads.setUiOptions({ enabled: false }).catch(() => {});
+      }
+      const id = await startBackupDownload({ url, filename, conflictAction: "overwrite", saveAs: false });
       await settled(id);
-      [item] = await chrome.downloads.search({ id }).catch(() => []);
+      let [item] = await chrome.downloads.search({ id }).catch(() => []);
+      if (item?.state === "in_progress") {
+        await chrome.downloads.cancel(id).catch(() => {});
+        await settled(id);
+        [item] = await chrome.downloads.search({ id }).catch(() => []);
+      }
+      if (!item || item.id !== id || ![item.url, item.finalUrl].includes(url)) throw new Error("无法核实备份下载。");
+      if (item.state === "interrupted" || item.state === "complete") await chrome.downloads.erase({ id }).catch(() => {});
+      if (item.state !== "complete" || !item.filename || item.exists === false || item.bytesReceived !== bytes) throw new Error("下载未完成");
+      const path = item.filename.replaceAll("\\", "/");
+      const file = path.endsWith("/" + filename) ? filename : path.slice(path.lastIndexOf("/") + 1);
+      await chrome.storage.local.set({ [BACKUP_LAST_KEY]: { at: backup.savedAt, file } });
+    } finally {
+      try { release(); } finally { if (hideUi) await restoreDownloadUi(); }
     }
-    if (!item || item.id !== id || ![item.url, item.finalUrl].includes(url)) throw new Error("无法核实备份下载。");
-    if (item.state === "interrupted" || item.state === "complete") await chrome.downloads.erase({ id }).catch(() => {});
-    if (item.state !== "complete" || !item.filename || item.exists === false || item.bytesReceived !== bytes) throw new Error("下载未完成");
-    const path = item.filename.replaceAll("\\", "/");
-    const file = path.endsWith("/" + filename) ? filename : path.slice(path.lastIndexOf("/") + 1);
-    await chrome.storage.local.set({ [BACKUP_LAST_KEY]: { at: backup.savedAt, file } });
   } finally {
-    try { release(); } finally { if (hideUi) await restoreDownloadUi(); }
+    activeBackups = Math.max(0, activeBackups - 1);
+    if (activeBackups === 0) onBackupIdle?.();
   }
 }
 
@@ -191,9 +199,11 @@ async function attemptBackup(): Promise<void> {
   }
 }
 
-export function installMemoryBackup(prepare: () => Promise<boolean>): void {
+export function installMemoryBackup(prepare: () => Promise<boolean>, onIdle?: () => void): { busy: () => boolean } {
   prepareDocument = prepare;
-  if (!chrome.downloads?.download) return;
+  onBackupIdle = onIdle;
+  const handle = { busy: () => activeBackups > 0 };
+  if (!chrome.downloads?.download) return handle;
   running = running.then(async () => {
     await clearOldBackupRecords().catch(() => console.error("旧版备份的下载记录没能清掉，下次启动再试。"));
     await restoreDownloadUi();
@@ -214,4 +224,5 @@ export function installMemoryBackup(prepare: () => Promise<boolean>): void {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && TRIGGER_KEYS.some(key => key in changes)) schedule();
   });
+  return handle;
 }

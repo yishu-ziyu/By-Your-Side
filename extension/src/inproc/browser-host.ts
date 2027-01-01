@@ -1,7 +1,7 @@
 import { loadFileRead } from "../shared/file-read.js";
 import { createConversationRuntime, GptLiveSession, LearnedOperationStore, MemoryStore, RealtimeVoiceSession, SiteExperienceStore, SiteNotesStore, TaskHistoryStore, startHostCore, useMemoryHabits, usePausedMemory, usePendingMemoryJudgments, useStyleSignals, type ArtifactPersistence, type ClientConn, type DocumentPersistence, type HostCore } from "@sideagent/agent/browser-core";
 import type { SessionLogPort } from "@sideagent/agent/browser-core";
-import { PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from "../../../shared/protocol.js";
+import { isLeadSession, PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from "../../../shared/protocol.js";
 import { NO_MODEL_TEXT, describeModelError } from "../../../shared/user-facing.js";
 import type { TaskActionRequest, TaskReceipt } from "../../../shared/task-actions.js";
 import { PROBE_TIMEOUT_MS, probeModel, type createModelRuntime, type ModelRuntime } from "./model-runtime.js";
@@ -22,8 +22,12 @@ import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedPlugins, p
 import { credentialContents, modelConfig } from "../shared/connections.js";
 import { servedConfig } from "../../../shared/retired-models.js";
 import { renderMarkupToPng } from "./render-image.js";
+import { clearModelImageCache } from "./model-image-payload.js";
 
 const LIVE_MODELS_TIMEOUT_MS = 15_000;
+const IDLE_QUIET_MS = 15_000;
+// WHY: SW probes sleep once its own 15s clock elapses; allow 1s of IPC skew so a just-delivered message does not miss the fast-sleep window.
+const SLEEP_PROBE_QUIET_MS = 14_000;
 
 type Inbound = ClientMessage
   | { type: "inproc_config"; config: InprocModelConfig | null; fast?: InprocModelConfig | null; backup?: InprocModelConfig | null; connections?: unknown; credentials: StoredCredentials; codexCatalog?: unknown; customCatalog?: unknown; opendesignCatalog?: unknown; antigravityCatalog?: unknown; liveModels?: unknown }
@@ -31,7 +35,8 @@ type Inbound = ClientMessage
   | { type: "inproc_list_models"; requestId: string; providers: string[] }
   | { type: "inproc_settings"; values: unknown }
   | { type: "inproc_voice"; configured: boolean; model?: unknown }
-  | { type: "inproc_key_save_result"; requestId: string; ok: boolean };
+  | { type: "inproc_key_save_result"; requestId: string; ok: boolean }
+  | { type: "inproc_sleep_check" };
 
 interface InprocHostDeps {
   busy(): boolean;
@@ -156,7 +161,10 @@ export function startInprocHost(deps: InprocHostDeps): void {
           connect: () => new BrowserSocket(model) as never,
         });
       },
-      observe: msg => { if (msg.type === "voice" && msg.event.kind === "diag") voiceCapture.record(msg.voiceId, msg.conversationId ?? "default", msg.event.record); },
+      observe: msg => {
+        if (msg.type === "voice" && msg.event.kind === "diag") voiceCapture.record(msg.voiceId, msg.conversationId ?? "default", msg.event.record);
+        if (msg.type === "agent_event" && (msg.event.kind === "agent_end" || msg.event.kind === "error") && isLeadSession(msg.sessionId)) clearModelImageCache();
+      },
       onVoiceCommand: (msg, conversationId) => {
         if (msg.command.kind === "capture") {
           voiceCapture.command(msg.voiceId, conversationId, msg.command);
@@ -264,6 +272,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
   }
 
   async function clearConversations(message: Extract<ClientMessage, { type: "conversations_clear" }>): Promise<void> {
+    clearModelImageCache();
     if (runtime.phase === "starting") await runtime.pending.catch(() => {});
     const core = activeCore();
 
@@ -313,7 +322,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
   }
 
   async function handle(message: Inbound): Promise<void> {
-    if (message.type === "inproc_key_save_result") return;
+    if (message.type === "inproc_key_save_result" || message.type === "inproc_sleep_check") return;
     if (message.type === "inproc_list_models") { void listModels(message.requestId, message.providers); return; }
     if (message.type === "inproc_catalog") {
       await models.applyCodexCatalog(message.codexCatalog);
@@ -507,18 +516,28 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
   let lastMessage = Date.now();
   let queued = 0;
-  const quiet = () => !queued && !deps.busy() && !pendingKeySaves.size && !deferredCreates.length
-    && runtime.phase !== "starting" && Date.now() - lastMessage >= 80_000;
+  let sleepCheckInFlight = false;
+  const quiet = (minIdleMs = IDLE_QUIET_MS) => !queued && !deps.busy() && !pendingKeySaves.size && !deferredCreates.length
+    && runtime.phase !== "starting" && Date.now() - lastMessage >= minIdleMs;
+  const sendKeepalive = (owner: NonNullable<typeof client>, minIdleMs = IDLE_QUIET_MS) => {
+    const beat = (idle: boolean) => {
+      if (idle) clearModelImageCache();
+      if (owner === client) owner.port.postMessage({ type: "inproc_keepalive", idle });
+    };
+    if (!quiet(minIdleMs)) { beat(false); return; }
+    const core = activeCore();
+    if (!core) { beat(true); return; }
+    if (sleepCheckInFlight) return;
+    sleepCheckInFlight = true;
+    void core.prepareSleep().then(
+      ok => beat(ok && quiet(minIdleMs)),
+      () => beat(false),
+    ).finally(() => { sleepCheckInFlight = false; });
+  };
   setInterval(() => {
     const owner = client;
     if (!owner) return;
-    const beat = (idle: boolean) => {
-      if (owner === client) owner.port.postMessage({ type: "inproc_keepalive", idle });
-    };
-    if (!quiet()) { beat(false); return; }
-    const core = activeCore();
-    if (!core) { beat(true); return; }
-    void core.prepareSleep().then(ok => beat(ok && quiet()), () => beat(false));
+    sendKeepalive(owner);
   }, INPROC_KEEPALIVE_MS);
 
   deps.onConnect(next => {
@@ -533,6 +552,11 @@ export function startInprocHost(deps: InprocHostDeps): void {
     activeCore()?.adoptClient(conn);
     let queue = Promise.resolve();
     next.onMessage.addListener((raw: Inbound) => {
+      if (raw.type === "inproc_sleep_check") {
+        const owner = client;
+        if (owner?.port === next) sendKeepalive(owner, SLEEP_PROBE_QUIET_MS);
+        return;
+      }
       lastMessage = Date.now();
       if (raw.type === "inproc_key_save_result") {
         if (typeof raw.requestId === "string" && typeof raw.ok === "boolean") { keySaveReplies.get(raw.requestId)?.(raw.ok); keySaveReplies.delete(raw.requestId); }
@@ -565,6 +589,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
     next.onDisconnect.addListener(() => {
       if (client?.port !== next) return;
       client = null;
+      clearModelImageCache();
       savedKeyTransactions.clear();
       for (const id of pendingKeySaves.keys()) cancelKeySave(id);
       activeCore()?.onClientGone(conn);

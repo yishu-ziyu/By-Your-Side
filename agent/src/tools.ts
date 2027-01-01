@@ -1542,22 +1542,22 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
           ...((scale ?? nestedScale) ? { scale: scale ?? nestedScale } : {}),
           ...(forUser === true ? { keepMarks: true } : {}),
         };
-        const data = (await call("screenshot", params)) as ToolContract["screenshot"]["data"];
+        const { imageBase64, ...details } = (await call("screenshot", params)) as ToolContract["screenshot"]["data"];
 
         const geometry =
-          data.cssWidth > 0
-            ? ` Image pixels ${data.pixelWidth}x${data.pixelHeight}; capture CSS ${data.cssWidth}x${data.cssHeight}; actual scale=${data.scale ?? "custom"}. Coordinate mapping: ${JSON.stringify(data.coordinates ?? null)}. Convert image pixel to viewport point using density + origin - scroll; do not confuse clip/document coordinates with viewport coordinates.`
-            : ` Image pixels ${data.pixelWidth}x${data.pixelHeight} (CSS size unknown; do not convert coordinates from this image).`;
+          details.cssWidth > 0
+            ? ` Image pixels ${details.pixelWidth}x${details.pixelHeight}; capture CSS ${details.cssWidth}x${details.cssHeight}; actual scale=${details.scale ?? "custom"}. Coordinate mapping: ${JSON.stringify(details.coordinates ?? null)}. Convert image pixel to viewport point using density + origin - scroll; do not confuse clip/document coordinates with viewport coordinates.`
+            : ` Image pixels ${details.pixelWidth}x${details.pixelHeight} (CSS size unknown; do not convert coordinates from this image).`;
 
         return {
           content: [
             {
               type: "text" as const,
-              text: `Screenshot of working tab ${data.tabId} (${data.title || "(untitled)"} — ${data.url}) via ${data.source}.${geometry}${forUser === true ? await deliverScreenshot(data.imageBase64) : ""}`,
+              text: `Screenshot of working tab ${details.tabId} (${details.title || "(untitled)"} — ${details.url}) via ${details.source}.${geometry}${forUser === true ? await deliverScreenshot(imageBase64) : ""}`,
             },
-            { type: "image" as const, data: data.imageBase64, mimeType: data.mediaType },
+            { type: "image" as const, data: imageBase64, mimeType: details.mediaType },
           ],
-          details: data,
+          details,
         };
       },
     }),

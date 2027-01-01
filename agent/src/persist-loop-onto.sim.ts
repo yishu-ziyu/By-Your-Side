@@ -26,12 +26,24 @@ const openLog = () => {
   return { open: make, text: () => stored };
 };
 
-test("B1: replaceHistory 同步裁剪 SessionLog 消息分支且保留 custom 账本", async () => {
+const reopenableStorage = () => {
+  const backing = new MemoryStorage();
+  const storage = new Proxy(backing, {
+    get(target, prop, receiver) {
+      if (prop === "close") return async () => {};
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { storage, close: () => backing.close(BACKGROUND_CONTEXT) };
+};
+
+test("B1: replaceHistory 裁剪 OPFS 历史并清空 SessionLog 旧消息分支且保留 custom 账本", async () => {
   const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
   const store = openLog();
   const opened = await PiSessionPersistence.open(store.open());
   await opened.persistence.appendCustomEntry("sideagent-task-results-v1", { marker: "keep-me" });
-  const storage = new MemoryStorage();
+  const durable = reopenableStorage();
   const loop = await DurableAgentLoop.open({
     models: makeModels(),
     model,
@@ -41,7 +53,7 @@ test("B1: replaceHistory 同步裁剪 SessionLog 消息分支且保留 custom �
     cwd: "/",
     extensionFactories: [],
     persistence: opened.persistence,
-    openStorage: async () => storage,
+    openStorage: async () => durable.storage,
   });
   await loop.replaceHistory([
     { role: "user", text: "保留的问题", timestamp: 1000 },
@@ -57,11 +69,407 @@ test("B1: replaceHistory 同步裁剪 SessionLog 消息分支且保留 custom �
   loop.dispose();
 
   const reloaded = await PiSessionPersistence.open(store.open());
-  const allText = JSON.stringify(reloaded.messages);
-  assert.ok(!allText.includes("应该删掉的秘密"), `IDB SessionLog 仍残留已删消息: ${allText}`);
-  assert.ok(!allText.includes("直接落盘的旧消息"), `IDB SessionLog 仍残留直接落盘的旧消息: ${allText}`);
-  assert.ok(allText.includes("保留的问题"));
+  const idbMessages = JSON.stringify(reloaded.messages);
+  assert.equal(reloaded.messages.length, 0, `OPFS 承载消息时 IDB SessionLog 不应保留 message 行: ${idbMessages}`);
+  assert.ok(!idbMessages.includes("应该删掉的秘密"), `IDB SessionLog 仍残留已删消息: ${idbMessages}`);
+  assert.ok(!idbMessages.includes("直接落盘的旧消息"), `IDB SessionLog 仍残留直接落盘的旧消息: ${idbMessages}`);
   assert.ok(reloaded.persistence.getBranch().some(e => e.type === "custom" && e.customType === "sideagent-task-results-v1"));
+
+  const reopenedLoop = await DurableAgentLoop.open({
+    models: makeModels(),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: reloaded.persistence,
+    openStorage: async () => durable.storage,
+  });
+  const opfsText = JSON.stringify(reopenedLoop.agent.state.messages);
+  assert.ok(opfsText.includes("保留的问题"), "OPFS 应保留未被删除的消息");
+  assert.ok(opfsText.includes("保留的回答"), "OPFS 应保留未被删除的回答");
+  assert.ok(!opfsText.includes("应该删掉的秘密"), `OPFS 仍残留已删消息: ${opfsText}`);
+  assert.ok(!opfsText.includes("直接落盘的旧消息"), `OPFS 仍残留直接落盘的旧消息: ${opfsText}`);
+  reopenedLoop.dispose();
+  await durable.close();
+});
+
+test("P1: SessionLog.findEntriesOnBranch 不再整树 structuredClone 且防止外部篡改分支指针", async () => {
+  const store = openLog();
+  const log = store.open();
+  await log.appendCustomEntry("sideagent-answer-sources-v1", [{ id: "s1", text: "原文内容", from: "https://example.com" }]);
+  const first = await log.findEntriesOnBranch({ order: "oldestFirst" });
+  const second = await log.findEntriesOnBranch({ order: "oldestFirst" });
+  assert.equal(first.length, 1);
+  assert.equal(first[0]!.data, second[0]!.data, "应复用内部载荷引用，避免重复 structuredClone");
+  first[0]!.parentId = "corrupted-parent";
+  const third = await log.findEntriesOnBranch({ order: "oldestFirst" });
+  assert.equal(third[0]!.parentId, null, "外部修改浅拷贝壳字段不得污染 SessionLog 内部结构");
+});
+
+test("P1: OPFS 承载消息时停止向 IDB SessionLog 双写，goalLedger.restore 改读 OPFS 消息", async () => {
+  const { dbs } = installFakeIndexedDb();
+  const { openPiSession } = await loadBundled<{ openPiSession: (id: string) => Promise<SessionLog> }>(
+    "extension/src/inproc/pi-session-idb.ts",
+  );
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const { BrowserAgentSession } = await loadBundled<typeof import("./session.js")>("agent/src/session.js");
+
+  const durable = reopenableStorage();
+  const streamSimple = () => {
+    const stream = createAssistantMessageEventStream();
+    const reply: AssistantMessage = {
+      role: "assistant",
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      timestamp: 2000,
+      stopReason: "stop",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: "text", text: "已核实唯一凭证代码 ALPHA9988" }],
+    };
+    queueMicrotask(() => {
+      stream.push({ type: "start", partial: reply });
+      stream.push({ type: "done", reason: "stop", message: reply });
+      stream.end();
+    });
+    return stream;
+  };
+
+  const idbLog = await openPiSession("p1-no-double-write");
+  const opened = await PiSessionPersistence.open(idbLog);
+  const loop = await DurableAgentLoop.open({
+    models: makeModels(model, streamSimple),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: opened.persistence,
+    openStorage: async () => durable.storage,
+  });
+  await loop.prompt("帮我核对 Alice Johnson 的唯一标识 TOKEN4455");
+  await loop.sendCustomMessage({ customType: "reading-handoff", display: false, content: "阅读摘录 BETA7766" }, { triggerTurn: false });
+  await opened.persistence.appendCustomEntry("sideagent-task-results-v1", { marker: "ledger-only" });
+  await loop.flushPersistence();
+  loop.dispose();
+
+  const itemsStore = dbs.get("sideagent-session-data")!.get("items")!;
+  const rawIdbDump = JSON.stringify([...itemsStore.entries()]);
+  assert.ok(!rawIdbDump.includes("TOKEN4455"), "开启 OPFS 后不应再向 IDB 写入用户消息");
+  assert.ok(!rawIdbDump.includes("ALPHA9988"), "开启 OPFS 后不应再向 IDB 写入助手消息");
+  assert.ok(!rawIdbDump.includes("BETA7766"), "开启 OPFS 后不应再向 IDB 写入自定义消息");
+  assert.ok(rawIdbDump.includes("ledger-only"), "IDB 仍应正常落盘 custom 账本");
+
+  const reopenedLog = await openPiSession("p1-no-double-write");
+  const session = await BrowserAgentSession.create({} as never, { emit() {}, setStatus() {} }, {
+    conversationId: "p1-no-double-write",
+    modelPattern: `${model.provider}/${model.id}`,
+    customTools: [],
+    loop: { cwd: "/", models: makeModels(model, streamSimple), session: reopenedLog, openStorage: async () => durable.storage },
+  });
+  const internal = session as unknown as {
+    session: AgentLoop;
+    goalLedger: { input: (run: unknown) => { readWords: { pairs: Set<string> } } };
+  };
+  assert.ok(JSON.stringify(internal.session.agent.state.messages).includes("TOKEN4455"), "重开会话应从 OPFS 完整恢复消息");
+  const ledgerInput = internal.goalLedger.input({
+    snapshot: null, goal: "核对", requestStartedAt: 0, copies: [], files: [], lastReply: "", tabId: null, page: null, userTookOver: false,
+  });
+  assert.equal(ledgerInput.readWords.pairs.has("alice johnson"), true, "goalLedger.restore 应从 OPFS 消息恢复已读人名词对索引");
+  session.dispose();
+  await durable.close();
+});
+
+test("P1: 旧版 OPFS+IDB 双写会话首次打开与 replaceHistory 物理清除 IDB 旧消息行并保留全部 custom 账本", async () => {
+  const { dbs } = installFakeIndexedDb();
+  const { openPiSession } = await loadBundled<{ openPiSession: (id: string) => Promise<SessionLog> }>(
+    "extension/src/inproc/pi-session-idb.ts",
+  );
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+
+  const durable = reopenableStorage();
+  const seedLoop = await DurableAgentLoop.open({
+    models: makeModels(),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    openStorage: async () => durable.storage,
+  });
+  await seedLoop.replaceHistory([
+    { role: "user", text: "OPFS 保留消息", timestamp: 1000 },
+    { role: "assistant", text: "OPFS 保留回答", timestamp: 1001 },
+  ]);
+  seedLoop.dispose();
+
+  const legacyLog = await openPiSession("p1-dual-legacy");
+  await legacyLog.appendCustomEntry("sideagent-task-results-v1", { marker: "task-ledger" });
+  await legacyLog.appendMessage({ role: "user", content: "旧版双写残留敏感消息 SECRET_OLD_1", timestamp: 900 });
+  await legacyLog.appendCustomEntry("sideagent-answer-sources-v1", [{ id: "s1", text: "出处保留", from: "https://example.com" }]);
+
+  const reopenedLog = await openPiSession("p1-dual-legacy");
+  const opened = await PiSessionPersistence.open(reopenedLog);
+  const loop = await DurableAgentLoop.open({
+    models: makeModels(),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: opened.persistence,
+    openStorage: async () => durable.storage,
+  });
+  await loop.flushPersistence();
+
+  const itemsStore = dbs.get("sideagent-session-data")!.get("items")!;
+  const dumpAfterOpen = JSON.stringify([...itemsStore.entries()]);
+  assert.ok(!dumpAfterOpen.includes("SECRET_OLD_1"), "首次打开已有 OPFS 会话时应物理清除 IDB 旧消息行");
+  assert.ok(dumpAfterOpen.includes("task-ledger"), "清理 IDB 旧消息行时必须保留 task-results 账本");
+  assert.ok(dumpAfterOpen.includes("出处保留"), "清理 IDB 旧消息行时必须保留 answer-sources 账本");
+  assert.equal(loop.agent.state.messages.length, 2, "OPFS 原消息历史应完整保留");
+
+  await opened.persistence.appendMessage({ role: "user", content: "意外残留消息 SECRET_DELETE_2", timestamp: 1500 });
+  await loop.replaceHistory([{ role: "user", text: "只剩这条", timestamp: 2000 }]);
+  await loop.flushPersistence();
+  const dumpAfterDelete = JSON.stringify([...itemsStore.entries()]);
+  assert.ok(!dumpAfterDelete.includes("SECRET_DELETE_2"), "replaceHistory 后 IDB 原始存储必须零残留");
+  assert.ok(dumpAfterDelete.includes("task-ledger"), "replaceHistory 后仍须保留全部 custom 账本");
+  loop.dispose();
+  await durable.close();
+});
+
+test("P1: 极旧无 OPFS 会话首次打开将 IDB 消息无损迁移进 OPFS 并清理 IDB 副本，重开后可续聊", async () => {
+  const { dbs } = installFakeIndexedDb();
+  const { openPiSession } = await loadBundled<{ openPiSession: (id: string) => Promise<SessionLog> }>(
+    "extension/src/inproc/pi-session-idb.ts",
+  );
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+
+  const legacyLog = await openPiSession("p1-idb-only-legacy");
+  await legacyLog.appendCustomEntry("sideagent-task-results-v1", { marker: "legacy-ledger" });
+  await legacyLog.appendMessage({ role: "user", content: "极旧提问 LEGACY_Q1", timestamp: 100 });
+  await legacyLog.appendMessage({
+    role: "assistant",
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    timestamp: 101,
+    stopReason: "toolUse",
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    content: [{ type: "toolCall", id: "tc-1", name: "lookup", arguments: { q: "old" } }],
+  });
+  await legacyLog.appendMessage({
+    role: "toolResult",
+    toolCallId: "tc-1",
+    toolName: "lookup",
+    content: [{ type: "text", text: "工具结果 LEGACY_TOOL_RES" }],
+    details: {},
+    isError: false,
+    timestamp: 102,
+  });
+  await legacyLog.appendMessage({
+    role: "assistant",
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    timestamp: 103,
+    stopReason: "stop",
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    content: [{ type: "text", text: "极旧回答 LEGACY_A1" }],
+  });
+  await legacyLog.appendMessage({
+    role: "custom",
+    customType: "reading-handoff",
+    display: false,
+    content: "极旧阅读摘录 LEGACY_CUSTOM",
+    timestamp: 104,
+  });
+
+  const durable = reopenableStorage();
+  const seenContexts: unknown[] = [];
+  const streamSimple = (_m: unknown, context: unknown) => {
+    seenContexts.push(context);
+    const stream = createAssistantMessageEventStream();
+    const reply: AssistantMessage = {
+      role: "assistant",
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      timestamp: 200,
+      stopReason: "stop",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: "text", text: "续聊回答 NEW_A2" }],
+    };
+    queueMicrotask(() => {
+      stream.push({ type: "start", partial: reply });
+      stream.push({ type: "done", reason: "stop", message: reply });
+      stream.end();
+    });
+    return stream;
+  };
+
+  const firstOpened = await PiSessionPersistence.open(await openPiSession("p1-idb-only-legacy"));
+  const firstLoop = await DurableAgentLoop.open({
+    models: makeModels(model, streamSimple),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: firstOpened.persistence,
+    messages: firstOpened.messages,
+    openStorage: async () => durable.storage,
+  });
+  await firstLoop.flushPersistence();
+
+  assert.equal(firstLoop.agent.state.messages.length, 5, "迁移后应完整保留 5 条极旧历史消息");
+  assert.equal(firstLoop.agent.state.messages[4]?.role, "custom");
+
+  const itemsStore = dbs.get("sideagent-session-data")!.get("items")!;
+  const rawIdbDump = JSON.stringify([...itemsStore.entries()]);
+  assert.ok(!rawIdbDump.includes("LEGACY_Q1"), "迁移进 OPFS 后 IDB 应清理旧消息副本");
+  assert.ok(!rawIdbDump.includes("LEGACY_CUSTOM"), "迁移进 OPFS 后 IDB 应清理旧自定义消息副本");
+  assert.ok(rawIdbDump.includes("legacy-ledger"), "迁移后必须保留 IDB 中的 custom 账本");
+
+  await firstLoop.prompt("接着聊 NEW_Q2");
+  firstLoop.dispose();
+
+  const sentContext = JSON.stringify(seenContexts[0]);
+  assert.ok(sentContext.includes("LEGACY_Q1") && sentContext.includes("LEGACY_A1") && sentContext.includes("LEGACY_CUSTOM"), "迁移后首轮续聊必须把旧历史完整发给模型");
+
+  const secondOpened = await PiSessionPersistence.open(await openPiSession("p1-idb-only-legacy"));
+  assert.equal(secondOpened.messages.length, 0, "二次重开时 IDB 已无旧消息行");
+  assert.ok(secondOpened.persistence.getBranch().some(e => e.type === "custom" && e.customType === "sideagent-task-results-v1"));
+  const secondLoop = await DurableAgentLoop.open({
+    models: makeModels(model, streamSimple),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: secondOpened.persistence,
+    openStorage: async () => durable.storage,
+  });
+  const reloadedText = JSON.stringify(secondLoop.agent.state.messages);
+  assert.ok(reloadedText.includes("LEGACY_Q1") && reloadedText.includes("LEGACY_TOOL_RES") && reloadedText.includes("LEGACY_CUSTOM") && reloadedText.includes("NEW_A2"), "二次重开应从 OPFS 无损恢复迁移及新增历史");
+  secondLoop.dispose();
+  await durable.close();
+});
+
+test("P1: 旧会话迁移中途失败或中断时保留 IDB 原件，下次重开完整续迁且零重复", async () => {
+  const { dbs } = installFakeIndexedDb();
+  const { openPiSession } = await loadBundled<{ openPiSession: (id: string) => Promise<SessionLog> }>(
+    "extension/src/inproc/pi-session-idb.ts",
+  );
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+
+  const legacyLog = await openPiSession("p1-idb-partial-crash");
+  await legacyLog.appendCustomEntry("sideagent-task-results-v1", { marker: "partial-ledger" });
+  await legacyLog.appendMessage({ role: "user", content: "PARTIAL_Q1", timestamp: 100 });
+  await legacyLog.appendMessage({ role: "custom", customType: "reading-handoff", display: false, content: "PARTIAL_CUSTOM", timestamp: 101 });
+  await legacyLog.appendMessage({ role: "user", content: "PARTIAL_Q2", timestamp: 102 });
+
+  const durable = reopenableStorage();
+  let failCustomOnce = true;
+  const flakyStorage = new Proxy(durable.storage, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (prop === "commit" && typeof value === "function") {
+        return async (...args: unknown[]) => {
+          if (failCustomOnce && JSON.stringify(args).includes("sideagent.custom")) {
+            failCustomOnce = false;
+            throw new Error("simulated crash mid-migration");
+          }
+          return (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        };
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  const firstOpened = await PiSessionPersistence.open(await openPiSession("p1-idb-partial-crash"));
+  await assert.rejects(() => DurableAgentLoop.open({
+    models: makeModels(),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: firstOpened.persistence,
+    messages: firstOpened.messages,
+    openStorage: async () => flakyStorage,
+  }), /simulated crash mid-migration/);
+
+  const itemsStore = dbs.get("sideagent-session-data")!.get("items")!;
+  const dumpAfterCrash = JSON.stringify([...itemsStore.entries()]);
+  assert.ok(dumpAfterCrash.includes("PARTIAL_Q1") && dumpAfterCrash.includes("PARTIAL_CUSTOM") && dumpAfterCrash.includes("PARTIAL_Q2"), "迁移中断时绝不可删除 IDB 旧消息");
+
+  const seenContexts: unknown[] = [];
+  const streamSimple = (_m: unknown, context: unknown) => {
+    seenContexts.push(context);
+    const stream = createAssistantMessageEventStream();
+    const reply: AssistantMessage = {
+      role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: 200, stopReason: "stop",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: "text", text: "RECOVERED_A3" }],
+    };
+    queueMicrotask(() => { stream.push({ type: "start", partial: reply }); stream.push({ type: "done", reason: "stop", message: reply }); stream.end(); });
+    return stream;
+  };
+
+  const retryOpened = await PiSessionPersistence.open(await openPiSession("p1-idb-partial-crash"));
+  assert.equal(retryOpened.messages.length, 3, "中断后重开 IDB 仍保留全部 3 条待迁消息");
+  const recoveredLoop = await DurableAgentLoop.open({
+    models: makeModels(model, streamSimple),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: retryOpened.persistence,
+    messages: retryOpened.messages,
+    openStorage: async () => durable.storage,
+  });
+  await recoveredLoop.flushPersistence();
+
+  assert.equal(recoveredLoop.agent.state.messages.length, 3, "续迁完成后应完整保留 3 条消息且无重复");
+  const dumpAfterSuccess = JSON.stringify([...itemsStore.entries()]);
+  assert.ok(!dumpAfterSuccess.includes("PARTIAL_Q1") && !dumpAfterSuccess.includes("PARTIAL_Q2"), "完整迁移并写入完成标记后应清理 IDB 旧消息");
+  assert.ok(dumpAfterSuccess.includes("partial-ledger"), "清理后仍保留 IDB custom 账本");
+
+  await recoveredLoop.prompt("FOLLOWUP_Q3");
+  recoveredLoop.dispose();
+  const sentStr = JSON.stringify(seenContexts[0]);
+  assert.equal((sentStr.match(/PARTIAL_Q1/g) ?? []).length, 1, `PARTIAL_Q1 不应因上次半途写入而重复发给模型: ${sentStr}`);
+  assert.ok(sentStr.includes("PARTIAL_CUSTOM") && sentStr.includes("PARTIAL_Q2"), "续迁后模型上下文必须包含全部旧消息");
+
+  const thirdOpened = await PiSessionPersistence.open(await openPiSession("p1-idb-partial-crash"));
+  const thirdLoop = await DurableAgentLoop.open({
+    models: makeModels(model, streamSimple),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: thirdOpened.persistence,
+    openStorage: async () => durable.storage,
+  });
+  const thirdStr = JSON.stringify(thirdLoop.agent.state.messages);
+  assert.equal((thirdStr.match(/PARTIAL_Q1/g) ?? []).length, 1, "再次重开不得重复加载上次中断的半途迁移条目");
+  assert.ok(thirdStr.includes("PARTIAL_CUSTOM") && thirdStr.includes("PARTIAL_Q2") && thirdStr.includes("RECOVERED_A3"));
+  thirdLoop.dispose();
+  await durable.close();
 });
 
 test("B1: replaceHistory 优先按消息 timestamp 锚点定位，不误用 fromEnd 截错重复文本", async () => {

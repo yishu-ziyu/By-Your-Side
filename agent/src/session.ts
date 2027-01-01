@@ -1188,9 +1188,10 @@ if(required.includes(key))candidates.set(key,attachment);
         ];
 
       const restored = options.loop.session ? await PiSessionPersistence.open(options.loop.session) : undefined;
+      const legacyMessages = restored?.messages;
 
       let session: AgentLoop = await DurableAgentLoop.open({
-        persistence: restored?.persistence, messages: restored?.messages, sessionId: options.conversationId,
+        persistence: restored?.persistence, messages: legacyMessages, sessionId: options.conversationId,
         models, model: loopModel(models, options.modelPattern), tools: customTools.map(tool => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
           resultHost?.assertGoalRepairTool(tool.name, asParams(args[1]));
           await resultHost?.assertContinuationTool(tool.name, asParams(args[1]));
@@ -1214,6 +1215,8 @@ if(required.includes(key))candidates.set(key,attachment);
         onContextFit: data => resultHost?.runTrace.record("context_fit", data),
         effort: model => resultHost?.mainEffort.level(model) ?? "off",
       });
+
+      if (restored) restored.messages.length = 0;
 
       session = withModelFailover(session, models, options?.fallbackModelPattern, (from, to, reason) => {
         const label = (pattern: string) => {
@@ -1244,7 +1247,7 @@ if(required.includes(key))candidates.set(key,attachment);
         }
         return undefined;
       };
-      wrapper.goalLedger.restore(restored?.messages ?? []);
+      wrapper.goalLedger.restore(session.agent.state.messages);
       wrapper.explicitDelivery = !!leadConversationId;
       wrapper.sendOptions = sendOptions;
       wrapper.artifactStore = artifactStore;

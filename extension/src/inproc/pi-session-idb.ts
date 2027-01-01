@@ -35,6 +35,13 @@ const appendLine = (key: string) => {
   };
 };
 
+const rewriteFile = (conversationId: string, key: string) => (text: string) =>
+  durableTransaction(true, async store => {
+    await readRequest(store.delete(lineRange(key)));
+    await put(store, key, { text, directory: false, modifiedAt: Date.now() });
+    await readRequest(store.put(key, indexKey(conversationId)));
+  });
+
 async function findLatestMatch(store: IDBObjectStore, keys: readonly string[]): Promise<{ key: string; item: Item } | undefined> {
   const matches = (await Promise.all(keys.map(async key => ({ key, item: await readRequest<Item | undefined>(store.get(key)) }))))
     .filter((entry): entry is { key: string; item: Item } => !!entry.item && !entry.item.directory);
@@ -89,7 +96,7 @@ export async function openPiSession(conversationId: string): Promise<SessionLog>
   if (found) {
     const base = found.item.text.endsWith('\n') || !found.extra ? found.item.text : `${found.item.text}\n`;
     const combined = base + found.extra;
-    const { log, repaired } = SessionLog.load(combined, appendLine(found.key));
+    const { log, repaired } = SessionLog.load(combined, appendLine(found.key), rewriteFile(conversationId, found.key));
 
     if (repaired !== undefined || found.hasLines) {
       await durableTransaction(true, async store => {
@@ -113,5 +120,5 @@ export async function openPiSession(conversationId: string): Promise<SessionLog>
   syncDirectoryCache();
   recordDirectoryKey(conversationId, key);
 
-  return SessionLog.load(header, appendLine(key)).log;
+  return SessionLog.load(header, appendLine(key), rewriteFile(conversationId, key)).log;
 }
