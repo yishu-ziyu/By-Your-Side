@@ -94,7 +94,7 @@ const TRUNCATION_TEXT_PATTERNS: ReadonlyArray<{ re: RegExp; describe: (match: Re
   { re: /\[Partial index of current tab \d+\./, describe: () => "only partial page index read" },
 ];
 
-const ATTACHMENT_SLICE_HEAD_RE = /^([^\n:]+):\s*characters\s+\d+[–-]\d+\s+of\s+\d+/;
+const ATTACHMENT_SLICE_HEAD_RE = /^([^\n:]+):\s*characters\s+(\d+)[–-](\d+)\s+of\s+(\d+)/;
 const ATTACHMENT_PREVIEW_SHOWN_RE = /\[Shown: characters 1[–-](\d+) of (\d+)\. The rest is not in this message:[^\]]*call read_attachment with name "([^"]+)"[^\]]*\]/g;
 const ATTACHMENT_PREVIEW_CUT_RE = /\[Attached file \d+: "([^"]+)"[^\n]*\(text was cut off at the size limit\)\]/g;
 const PAGE_URL_ATTR_RE = /<page-content\b[^>]*\burl="([^"]+)"/;
@@ -174,10 +174,42 @@ function sourceKeyForMessage(
   return message.toolName ? `tool:${message.toolName}` : "page";
 }
 
-function extractPreviewAttachmentTruncations(text: string): { records: TruncationRecord[]; strippedText: string } {
+interface ObservedRangeState {
+  total: number;
+  spans: Array<[number, number]>;
+}
+
+function addObservedRange(map: Map<string, ObservedRangeState>, key: string, start: number, end: number, total: number): void {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(total) || total <= 0 || end < start) return;
+  const entry = map.get(key) ?? { total, spans: [] };
+  entry.total = Math.max(entry.total, total);
+  entry.spans.push([start, end]);
+  map.set(key, entry);
+}
+
+function hasFullRangeCoverage(map: Map<string, ObservedRangeState>, key: string): boolean {
+  const entry = map.get(key);
+  if (!entry || !entry.spans.length || entry.total <= 0) return false;
+  const sorted = [...entry.spans].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let [curStart, curEnd] = sorted[0]!;
+  if (curStart > 1) return false;
+  for (let i = 1; i < sorted.length; i += 1) {
+    const [nextStart, nextEnd] = sorted[i]!;
+    if (nextStart > curEnd + 1) return false;
+    if (nextEnd > curEnd) curEnd = nextEnd;
+  }
+  return curEnd >= entry.total;
+}
+
+function extractPreviewAttachmentTruncations(
+  text: string,
+  observedRanges: Map<string, ObservedRangeState>,
+): { records: TruncationRecord[]; strippedText: string } {
   const records: TruncationRecord[] = [];
   let stripped = text.replace(ATTACHMENT_PREVIEW_SHOWN_RE, (_full, shown: string, total: string, name: string) => {
-    records.push({ key: `file:${name.trim()}`, summary: `attachment truncated (${shown} of ${total} chars)` });
+    const key = `file:${name.trim()}`;
+    addObservedRange(observedRanges, key, 1, Number(shown), Number(total));
+    records.push({ key, summary: `attachment truncated (${shown} of ${total} chars)` });
     return "";
   });
   stripped = stripped.replace(ATTACHMENT_PREVIEW_CUT_RE, (_full, name: string) => {
@@ -195,6 +227,7 @@ function collectUnresolvedTruncations(
   const unresolved = new Map<string, TruncationRecord>();
   const resolvedKeys = new Set<string>();
   const resolvedCallIds = new Set<string>();
+  const observedRanges = new Map<string, ObservedRangeState>();
   const wholeUrl = wholeSource?.url ? normalizeSourceUrl(wholeSource.url) : null;
 
   for (const message of messages) {
@@ -204,7 +237,7 @@ function collectUnresolvedTruncations(
 
     let scanText = text;
     if (message.role === "user") {
-      const preview = extractPreviewAttachmentTruncations(text);
+      const preview = extractPreviewAttachmentTruncations(text, observedRanges);
       for (const rec of preview.records) {
         resolvedKeys.delete(rec.key);
         unresolved.set(rec.key, rec);
@@ -213,12 +246,27 @@ function collectUnresolvedTruncations(
     }
 
     const key = sourceKeyForMessage(message, scanText, meta.url);
+    const sliceMatch = scanText.match(ATTACHMENT_SLICE_HEAD_RE);
+    if (sliceMatch) {
+      addObservedRange(observedRanges, key, Number(sliceMatch[2]), Number(sliceMatch[3]), Number(sliceMatch[4]));
+      if (hasFullRangeCoverage(observedRanges, key)) {
+        unresolved.delete(key);
+        resolvedKeys.add(key);
+        const earlierMatch = key.match(/^file:earlier:(.+)$/);
+        if (earlierMatch) resolvedCallIds.add(earlierMatch[1]!);
+        continue;
+      }
+    }
 
     if (scanText.includes("This is the end of the file.")) {
-      unresolved.delete(key);
-      resolvedKeys.add(key);
-      const earlierMatch = key.match(/^file:earlier:(.+)$/);
-      if (earlierMatch) resolvedCallIds.add(earlierMatch[1]!);
+      if (!observedRanges.has(key) || hasFullRangeCoverage(observedRanges, key)) {
+        unresolved.delete(key);
+        resolvedKeys.add(key);
+        const earlierMatch = key.match(/^file:earlier:(.+)$/);
+        if (earlierMatch) resolvedCallIds.add(earlierMatch[1]!);
+      } else if (!unresolved.has(key)) {
+        unresolved.set(key, { key, summary: "attachment has unread gaps before end of file", ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}) });
+      }
       continue;
     }
 

@@ -231,6 +231,19 @@ test("截断守卫：日志被截断却做全量清单声明时零模型成本�
   assert.equal(attachEnd.checked.length, 1, "withAttachedFiles 初始预览截断在 read_attachment 续读至文件末尾后必须准确解除");
   assert.deepEqual(attachEnd.results.map(item => item.status), ["done"]);
 
+  // WHY: 跳读中间段直达 EOF（1–8000 后跳到 16000–16000）存在 8001–15999 未读空洞，不得因 EOF 标记清除截断守卫。
+  const attachGap = await runCheck({
+    goal: "列出附件 build.log 的完整错误清单",
+    messages: [
+      { role: "user", content: '列出附件 build.log 的完整错误清单\n\n[Attached file 1: "build.log" — text file, 16 KB, 16000 characters of text]\n<page-content title="build.log">err1</page-content>\n[Shown: characters 1–8000 of 16000. The rest is not in this message: before answering about later parts, call read_attachment with name "build.log" and an offset, or with a query to find passages.]' },
+      { role: "toolResult", toolName: "read_attachment", toolCallId: "att-tail", isError: false, content: [{ type: "text", text: "build.log: characters 16000–16000 of 16000. This is the end of the file.\n." }] },
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "全部错误如下：\n1. err1\n2. err2" }] },
+    ],
+    checks: [{ status: "done" }],
+  });
+  assert.equal(attachGap.checked.length, 0, "附件存在未读空洞时即使读到末尾字符也不得清除截断守卫");
+  assert.deepEqual(attachGap.results.map(item => item.status), ["continue"]);
+
   const preObsOnlyMessages = [
     { role: "user", content: `${goal}\n\n[FRESH PAGE OBSERVATION: Build Log (${logUrl})]\n<page-content url="${logUrl}">line 1..49</page-content>\n[This is the first 12000 of 45000 characters of the page's main text. Read further with snapshot or read_element only if the question needs a later part.]` },
     { role: "assistant", stopReason: "stop", content: [{ type: "text", text: fullClaimReply }] },
