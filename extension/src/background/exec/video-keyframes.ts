@@ -324,13 +324,29 @@ export async function sampleVideoKeyframesInPage(
     };
   };
 
+  const waitFrame = (maxMs = 60): Promise<void> => new Promise<void>(resolve => {
+    if (typeof requestAnimationFrame !== "function") {
+      resolve();
+      return;
+    }
+    let settled = false;
+    let rafId = 0;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      resolve();
+    };
+    const timer = setTimeout(done, maxMs);
+    rafId = requestAnimationFrame(done);
+  });
+
   const seekTo = async (video: HTMLVideoElement, targetSec: number, duration: number | null, limitMs: number, avoidEof = true): Promise<number> => {
     const seekTarget = avoidEof && duration !== null && duration > 0.05 && targetSec >= duration - 0.01 ? Math.max(0, duration - 0.02) : Math.max(0, targetSec);
     const ready = typeof video.readyState === "number" ? video.readyState : 4;
     if (Math.abs((video.currentTime || 0) - seekTarget) < 0.015 && ready >= 2) {
-      if (typeof requestAnimationFrame === "function") {
-        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      }
+      await waitFrame(Math.min(60, limitMs));
       return roundMsLocal(Number.isFinite(video.currentTime) ? video.currentTime : seekTarget);
     }
 
@@ -371,9 +387,7 @@ export async function sampleVideoKeyframesInPage(
       });
     }
 
-    if (typeof requestAnimationFrame === "function") {
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    }
+    await waitFrame(Math.min(60, limitMs));
     return roundMsLocal(Number.isFinite(video.currentTime) ? video.currentTime : seekTarget);
   };
 

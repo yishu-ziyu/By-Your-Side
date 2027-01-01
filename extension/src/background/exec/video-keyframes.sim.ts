@@ -363,3 +363,35 @@ test("videoKeyframes 执行器支持无画面降级、@ref 定位与非法参数
     sendCommandImpl = null;
   }
 });
+
+test("sampleVideoKeyframesInPage 在后台标签页 rAF 挂起时仍能在有界时间内完成采样并恢复播放态", async () => {
+  const { video, getPlayCalls } = makeFakeVideo({ currentTime: 3.5, duration: 12, paused: false });
+  const canvas = makeFakeCanvas({ format: "webp" });
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  let cancelledCount = 0;
+  Object.assign(globalThis, {
+    requestAnimationFrame: () => 99,
+    cancelAnimationFrame: (id: number) => { if (id === 99) cancelledCount += 1; },
+  });
+
+  try {
+    const result = await sampleVideoKeyframesInPage(video as unknown as Element, {
+      startSec: 0,
+      endSec: 6,
+      count: 3,
+      createCanvas: canvas.createCanvas,
+    });
+    assert.equal(result.ok, true);
+    if (result.ok) {
+      assert.deepEqual(result.data.timestamps, [0, 3, 6]);
+      assert.ok(result.data.imageBase64);
+    }
+    assert.ok(cancelledCount >= 3, "bounded rAF fallback must cancel stalled animation frames");
+    assert.equal(video.currentTime, 3.5, "must restore original playback time even when rAF is suspended");
+    assert.equal(video.paused, false, "must resume playback in finally even when rAF is suspended");
+    assert.ok(getPlayCalls() >= 1);
+  } finally {
+    Object.assign(globalThis, { requestAnimationFrame: prevRaf, cancelAnimationFrame: prevCancelRaf });
+  }
+});

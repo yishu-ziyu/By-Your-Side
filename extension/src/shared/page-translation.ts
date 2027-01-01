@@ -180,7 +180,7 @@ export function translationInPage(
           const timedWrappers = group.wrappers
             ? group.wrappers.filter(w => hasChapterTimestamp(record.shownText(w, excluded))).length
             : 0;
-          const insideTargetRoot = !!roots && [...roots].some(root => root.contains(button));
+          const insideTargetRoot = !!roots && [...roots].some(root => containsAcrossShadow(root, button));
           content = (guardedCount === 0 && (strongCount >= 2 || (group.inList && strongCount >= 1) || timedWrappers >= 2 || insideTargetRoot))
             || (strongCount >= 3 && strongCount >= guardedCount * 3);
         }
@@ -188,6 +188,22 @@ export function translationInPage(
     }
     buttonKinds.set(button, content);
     return content;
+  };
+
+  const containsAcrossShadow = (ancestor: Element, node: Node): boolean => {
+    if (ancestor.contains(node)) return true;
+    let cur: Node | null = node.nodeType === 1 ? node : node.parentElement;
+    while (cur && typeof cur.getRootNode === 'function') {
+      const rootNode = cur.getRootNode();
+      if (rootNode.nodeType === 11 && 'host' in rootNode) {
+        const host = (rootNode as ShadowRoot).host;
+        if (host === ancestor || ancestor.contains(host)) return true;
+        cur = host;
+        continue;
+      }
+      break;
+    }
+    return false;
   };
 
   const taggedOf = (parent: HTMLElement) => (parent.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd,div,section,article,main') ?? parent) as HTMLElement;
@@ -211,17 +227,34 @@ export function translationInPage(
     return linesUpChildren(tagged) ? boxInside(parent, tagged) : tagged;
   };
 
-  const readParagraphs = (root: HTMLElement = document.body) => {
+  const readParagraphs = (root: Node = document.body, includeShadow = false) => {
     const groups = new Map<HTMLElement, Text[]>();
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let node: Node | null;
+    const seenRoots = new Set<Node>();
+    const walk = (treeRoot: Node) => {
+      if (seenRoots.has(treeRoot)) return;
+      seenRoots.add(treeRoot);
+      const walker = document.createTreeWalker(treeRoot, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
 
-    while ((node = walker.nextNode())) {
-      const text = node as Text, element = paragraphOf(text);
+      while ((node = walker.nextNode())) {
+        const text = node as Text, element = paragraphOf(text);
 
-      if (!element) continue;
-      const list = groups.get(element) ?? []; list.push(text); groups.set(element, list);
-    }
+        if (!element) continue;
+        const list = groups.get(element) ?? []; list.push(text); groups.set(element, list);
+      }
+
+      if (includeShadow) {
+        const scanChildren = (container: { children?: ArrayLike<Element> }) => {
+          for (const child of Array.from(container.children ?? [])) {
+            if (child.shadowRoot) walk(child.shadowRoot);
+            scanChildren(child);
+          }
+        };
+        if (treeRoot.nodeType === 1 && (treeRoot as Element).shadowRoot) walk((treeRoot as Element).shadowRoot!);
+        scanChildren(treeRoot as { children?: ArrayLike<Element> });
+      }
+    };
+    walk(root);
 
     for (const [element, nodes] of groups) if (!nodes.some((node, index) => /\p{L}/u.test(original(element, node, index)))) groups.delete(element);
 
@@ -401,6 +434,14 @@ export function translationInPage(
 
     const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
     const groups = readParagraphs();
+    const scannedScopedRoots = new Set<Node>();
+    for (const { element: targetEl } of targetEntries) {
+      const rootNode = targetEl.getRootNode();
+      const scanRoot: Node = rootNode.nodeType === 11 ? rootNode : targetEl;
+      if (scannedScopedRoots.has(scanRoot)) continue;
+      scannedScopedRoots.add(scanRoot);
+      for (const [el, nodes] of readParagraphs(scanRoot, true)) if (!groups.has(el)) groups.set(el, nodes);
+    }
     const paragraphs = [...groups].map(([element, nodes]) => ({
       element, nodes, text: normalize(nodes.map((node, index) => original(element, node, index)).join('')),
     }));
@@ -409,7 +450,7 @@ export function translationInPage(
 
     for (const { raw, element: targetEl } of targetEntries) {
       if (targetEl.closest(excluded)) throw new Error(`目标元素 ${raw} 属于输入框或代码区，不在页面上翻译。`);
-      const matched = paragraphs.filter(p => targetEl.contains(p.element) || p.nodes.some(node => targetEl.contains(node)));
+      const matched = paragraphs.filter(p => containsAcrossShadow(targetEl, p.element) || p.nodes.some(node => containsAcrossShadow(targetEl, node)));
       if (!matched.length) {
         const isButton = targetEl.matches('button') || [...keptButtons].some(btn => targetEl.contains(btn) || btn.contains(targetEl));
         throw new Error(isButton ? `目标元素 ${raw} 是操作按钮，不在页面上翻译。` : `目标元素 ${raw} 中没有可翻译的文字，未翻译页面。`);
@@ -537,6 +578,14 @@ export function translationInPage(
     if (command.action !== 'begin') return;
     if (scope || current.scope) current.token = newToken();
     current.scope = scope;
+    if (scope) {
+      const shadowRoots = new Set<Node>();
+      for (const el of scope.targets.keys()) {
+        const rootNode = el.getRootNode();
+        if (rootNode.nodeType === 11) shadowRoots.add(rootNode);
+      }
+      for (const sr of shadowRoots) current.observer.observe(sr, { subtree: true, childList: true, characterData: true });
+    }
   };
   startScope();
   const scopedGroups = bindScope();

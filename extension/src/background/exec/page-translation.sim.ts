@@ -550,3 +550,44 @@ test("targets and quotes coexist cleanly, validate scope requirements, and resol
   assert.equal(dupOutside.textContent, "Intro");
   await restore();
 });
+
+test("AX scoped target inside an open ShadowRoot collects, translates, and restores text cleanly", async (t) => {
+  t.after(() => {
+    cdpHandler = null;
+    invalidateAxOnRouteChange(1);
+    for (const listener of detachListeners) listener({ tabId: 1 }, "target_closed");
+  });
+
+  const shadowP = h("p", {}, "Shadow chapter overview inside open shadow root.");
+  const shadowList = h("div", { id: "shadow-chapters" }, shadowP);
+  const host = h("div", { id: "shadow-host" });
+  const fakeShadowRoot = Object.assign(h("shadow-root", {}, shadowList), { nodeType: 11, host });
+  for (const el of [shadowList, shadowP]) {
+    el.getRootNode = () => fakeShadowRoot as unknown as Document;
+  }
+  (host as unknown as { shadowRoot: unknown }).shadowRoot = fakeShadowRoot;
+  const lightOutside = h("p", {}, "Outside light DOM paragraph.");
+  installFakePage(h("body", {}, lightOutside, host));
+
+  recordAxSnapshot(1, [77]);
+  cdpHandler = (method, params) => {
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame-main" } } };
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 9 };
+    if (method === "DOM.resolveNode" && params?.backendNodeId === 77) return { object: { objectId: "obj-77" } };
+    if (method === "Runtime.callFunctionOn" && params?.objectId === "obj-77") {
+      return { result: { value: ["#shadow-host", { childIndex: 0 }] } };
+    }
+    return {};
+  };
+
+  const { receipt, restore } = await runScopedTranslation(
+    { url: location.href, targets: ["@e77"] },
+    "bilingual",
+    text => `译：${text}`,
+  );
+  assert.equal(receipt.translated, 1);
+  assert.ok(shadowP.textContent.includes("译：Shadow chapter overview inside open shadow root."));
+  assert.equal(lightOutside.textContent, "Outside light DOM paragraph.");
+  await restore();
+  assert.equal(shadowP.textContent, "Shadow chapter overview inside open shadow root.");
+});
