@@ -255,9 +255,9 @@ try {
   await rp.screenshot(panel, join(out, "p6-other-conversation.png"));
   check("p6 等待确认时切到新会话：旧卡消失，确认区收起", away6.visible === 0 && away6.dockHidden, away6);
   await rp.click(panel, "#conversation-switcher");
-  const row6 = await until(async () => await rp.evaluate(panel, `(() => { const rows = [...document.querySelectorAll("#conversation-menu [data-conversation-id]")]; const row = rows.find(r => r.dataset.conversationId === ${JSON.stringify(original6)}); const side = row?.querySelector(".conversation-menu-side"); if (!side?.dataset.status) return undefined; return { first: rows[0] === row, label: side.textContent, count: document.querySelector("#conversation-switcher .conversation-badge")?.textContent ?? null, squeezed: rows.some(r => r.scrollHeight > r.clientHeight + 1) }; })()`), 5_000, "列表里标出另一个任务") as { first: boolean; label: string; count: string | null; squeezed: boolean };
+  const row6 = await until(async () => await rp.evaluate(panel, `(() => { const rows = [...document.querySelectorAll("#conversation-menu [data-conversation-id]")]; const row = rows.find(r => r.dataset.conversationId === ${JSON.stringify(original6)}); const side = row?.querySelector(".conversation-menu-side"); if (!side?.dataset.status) return undefined; return { first: rows[0] === row, label: side.textContent, dot: !!document.querySelector("#conversation-switcher .conversation-dot"), squeezed: rows.some(r => r.scrollHeight > r.clientHeight + 1) }; })()`), 5_000, "列表里标出另一个任务") as { first: boolean; label: string; dot: boolean; squeezed: boolean };
   await rp.screenshot(panel, join(out, "p6-other-task-row.png"));
-  check("p6 等确认的会话排在列表最上面，状态只写一处、不写「做完了」，每行文字都放得下", row6.first && (row6.label === "等你" || row6.label === "进行中") && row6.count === "1" && !row6.squeezed, row6);
+  check("p6 等确认的会话排在列表最上面，状态只写一处、不写「做完了」，每行文字都放得下", row6.first && (row6.label === "等你" || row6.label === "进行中") && row6.dot && !row6.squeezed, row6);
   const menu6 = await rp.evaluate(panel, `(() => {
     const rows = [...document.querySelectorAll("#conversation-menu:not([hidden]) [data-conversation-id]")];
     const original = rows.find(row => row.dataset.conversationId === ${JSON.stringify(original6)});

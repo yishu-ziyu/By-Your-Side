@@ -57,9 +57,9 @@ export function conversationRelativeTime(at: number, now: number): string {
   return conversationDayGroup(at, now);
 }
 
-export function otherTaskCopy(count: number, title: string): string {
+export function otherWaitingCopy(count: number, title: string): string {
   const name = title.trim() || "未命名任务";
-  return count > 1 ? `另有 ${count} 个任务还没做完，最近一件：「${name}」` : `另有 1 个任务还没做完：「${name}」`;
+  return count > 1 ? `另有 ${count} 个任务在等你，最近一件：「${name}」` : `另一个任务在等你：「${name}」`;
 }
 
 export function resultCardCopy(opts: {

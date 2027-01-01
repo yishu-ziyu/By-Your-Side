@@ -2,7 +2,7 @@ import { createElement as icon, ChevronDown, Pencil, Search, Trash2, X as XIcon 
 import { CONVERSATION_TITLE_MAX, type ConversationSummary } from "../../../shared/protocol.js";
 import { confirmAction } from "../shared/confirm-action.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
-import { conversationDayGroup, conversationDaysAgo, conversationOutcome, conversationRelativeTime, otherTaskCopy, type ConversationOutcome } from "./selectors.js";
+import { conversationDayGroup, conversationDaysAgo, conversationOutcome, conversationRelativeTime, otherWaitingCopy, type ConversationOutcome } from "./selectors.js";
 
 export interface ConversationStatus { kind: "running" | "waiting" | "error"; label: string }
 
@@ -30,6 +30,11 @@ export function switcherWaitingTier(c: Pick<ConversationSummary, "state" | "chec
   if (c.state === "running") return c.waiting ? 0 : 1;
   if (c.state === "user") return 0;
   return 2;
+}
+
+// WHY: 顶栏只提示“不处理就一直停着”的会话；进行中和没做完的不催人，打开列表就能看到。
+export function blocksOnYou(c: Pick<ConversationSummary, "state" | "checkpoint" | "waiting">): boolean {
+  return c.checkpoint !== "interrupted" && switcherWaitingTier(c) === 0;
 }
 
 // WHY: the group heading already says 昨天 or 更早, so the row adds the part it does not say.
@@ -389,25 +394,20 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     }
 
     let current: ConversationSummary | undefined;
-    let waitingCount = 0;
-    let waitingFirst: ConversationSummary | undefined;
-    let waitingFirstTier: 0 | 1 | 2 = 2;
+    let blockedCount = 0;
+    let blockedFirst: ConversationSummary | undefined;
 
     for (const c of input.conversations) {
       if (c.id === input.selectedId) current = c;
-      if (input.isElsewhere(c) && (c.state === "running" || c.state === "user" || c.checkpoint === "interrupted")) {
-        waitingCount += 1;
-        const tier = switcherWaitingTier(c);
-        if (!waitingFirst || tier < waitingFirstTier || (tier === waitingFirstTier && c.updatedAt > waitingFirst.updatedAt)) {
-          waitingFirst = c;
-          waitingFirstTier = tier;
-        }
+      if (input.isElsewhere(c) && blocksOnYou(c)) {
+        blockedCount += 1;
+        if (!blockedFirst || c.updatedAt > blockedFirst.updatedAt) blockedFirst = c;
       }
     }
 
     const rawTitle = current?.title ?? "";
-    const waitingTitle = waitingFirst?.title ?? "";
-    const nextSig = `${rawTitle}\u0001${waitingCount}\u0001${waitingTitle}`;
+    const blockedTitle = blockedFirst?.title ?? "";
+    const nextSig = `${rawTitle}\u0001${blockedCount}\u0001${blockedTitle}`;
     switcher.hidden = false;
     titleInput.hidden = true;
     if (nextSig === switcherSig) return;
@@ -422,16 +422,17 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     chevron.append(icon(ChevronDown));
 
     const parts: HTMLElement[] = [titleEl];
-    if (waitingCount > 0) {
-      const badge = document.createElement("span");
-      badge.className = "conversation-badge";
-      badge.setAttribute("aria-hidden", "true");
-      badge.textContent = String(waitingCount);
-      parts.push(badge);
-      switcher.dataset.other = String(waitingCount);
-      switcher.title = otherTaskCopy(waitingCount, waitingTitle);
+    if (blockedCount > 0) {
+      const dot = document.createElement("span");
+      dot.className = "conversation-dot";
+      dot.setAttribute("aria-hidden", "true");
+      parts.push(dot);
+      switcher.dataset.other = String(blockedCount);
+      switcher.title = otherWaitingCopy(blockedCount, blockedTitle);
+      switcher.setAttribute("aria-label", `${titleEl.textContent}。${switcher.title}`);
     } else {
       switcher.removeAttribute("data-other");
+      switcher.removeAttribute("aria-label");
       switcher.title = rawTitle || "切换会话";
     }
     parts.push(chevron);
