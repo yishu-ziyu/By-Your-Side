@@ -162,13 +162,15 @@ function search(file: IndexedDocument, query: string): string {
   return `${hits.length} passage(s) in ${file.name} matching ${JSON.stringify(query)}${clipped ? ` (limited; continue at offset ${hits.at(-1)!.end})` : hits.length === SEARCH_HITS_MAX ? " (first 8 shown; narrow the query for more)" : ""}:\n${wrapPageContent(body, { title: file.name })}`;
 }
 
-function readEarlierObservation(
+type EarlierObservationReader = (name: string) => readonly (TextContent | ImageContent)[] | undefined | Promise<readonly (TextContent | ImageContent)[] | undefined>;
+
+async function readEarlierObservation(
   name: string,
   params: { offset?: number; maxChars?: number; query?: string },
-  earlier: ((name: string) => readonly (TextContent | ImageContent)[] | undefined) | undefined,
+  earlier: EarlierObservationReader | undefined,
   seesImages: () => boolean,
-): { content: (TextContent | ImageContent)[]; details: undefined } | null {
-  const savedContent = earlier?.(name);
+): Promise<{ content: (TextContent | ImageContent)[]; details: undefined } | null> {
+  const savedContent = await earlier?.(name);
   if (savedContent === undefined) return null;
   const savedText = savedContent.filter(part => part.type === "text").map(part => part.text).join("");
   const saved: IndexedDocument = { name, text: savedText, parts: indexDocumentParts(savedText) };
@@ -178,7 +180,7 @@ function readEarlierObservation(
   return { content: [{ type: "text" as const, text: (params.query?.trim() ? search(saved, params.query.trim()) : readSlice(saved, params.offset ?? 0, params.maxChars ?? READ_DEFAULT)) + note }, ...(visible ? images : [])], details: undefined };
 }
 
-export function createReadAttachmentTool(attachments: () => readonly Attachment[], original?: (file: FileAttachment) => string | undefined, seesImages: () => boolean = () => true, earlier?: (name: string) => readonly (TextContent | ImageContent)[] | undefined) {
+export function createReadAttachmentTool(attachments: () => readonly Attachment[], original?: (file: FileAttachment) => string | undefined, seesImages: () => boolean = () => true, earlier?: EarlierObservationReader) {
   return defineTool({
     name: "read_attachment",
     label: "Read attached file",
@@ -191,7 +193,7 @@ export function createReadAttachmentTool(attachments: () => readonly Attachment[
     }),
     execute: async (_id, params) => {
       const name = params.name.trim();
-      const savedObservation = readEarlierObservation(name, params, earlier, seesImages);
+      const savedObservation = await readEarlierObservation(name, params, earlier, seesImages);
       if (savedObservation !== null) return savedObservation;
 
       const all = attachments();

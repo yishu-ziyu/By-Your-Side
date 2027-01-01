@@ -3,9 +3,10 @@ import { mountDictationSettings } from "./dictation.js";
 import { createDraftRevisionGuard } from "./draft-revision.js";
 import type { AuthEvent, AuthInteraction, AuthPrompt, Credential } from "@earendil-works/pi-ai";
 import { Check, ChevronDown, ChevronRight, CircleCheck, createElement as icon, KeyRound, Link, Play, Search, X } from "lucide";
-import { createModelRuntime, DEFAULT_MODELS, FEATURED_PROVIDERS, PROBE_TIMEOUT_MS, probeModel, type ProviderChoice } from "../inproc/model-runtime.js";
+import { createSettingsCatalog, DEFAULT_MODELS, FEATURED_PROVIDERS, PROBE_TIMEOUT_MS, type ProviderChoice } from "../shared/provider-catalog.js";
+import type { ModelRuntime } from "../inproc/model-runtime.js";
 import { CODEX_CATALOG_TTL_MS, codexIdentity, fetchCodexCatalog, readCodexCatalog } from "../inproc/codex-catalog.js";
-import { ANTIGRAVITY_CONNECTOR_COMMAND, ANTIGRAVITY_CONNECTOR_URL, ANTIGRAVITY_MISSING_HOST, ANTIGRAVITY_SETUP_URL, connectAntigravity, readAntigravityCatalog } from "../inproc/antigravity.js";
+import { ANTIGRAVITY_CONNECTOR_COMMAND, ANTIGRAVITY_CONNECTOR_URL, ANTIGRAVITY_MISSING_HOST, ANTIGRAVITY_SETUP_URL, connectAntigravity, readAntigravityCatalog } from "../shared/antigravity-client.js";
 import {
   ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, fetchCustomCatalog, readCustomCatalog, type CustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, LIVE_MODELS_KEY, pickCredentials, REFRESH_LIVE_MODELS, modelCredential, resolveVoiceKey, resolveVoiceModel,
   type InprocModelConfig, type StoredCredential, type StoredCredentials,
@@ -57,11 +58,28 @@ async function writeCredential(providerId: string, credential: Credential | Stor
   else await chrome.storage.local.remove(key);
 }
 
-const runtime = createModelRuntime(writeCredential);
+const catalog = createSettingsCatalog();
+
+let authRuntimePromise: Promise<ModelRuntime> | null = null;
+
+// WHY: deferring model-runtime.js until OAuth login or connection probe keeps pi-ai out of settings.html startup memory (+63.7 MiB -> <10 MiB).
+async function getAuthRuntime(providerId?: string): Promise<ModelRuntime> {
+  if (!authRuntimePromise) {
+    authRuntimePromise = import("../inproc/model-runtime.js").then(({ createModelRuntime }) => createModelRuntime(writeCredential));
+  }
+  const rt = await authRuntimePromise;
+  if (providerId) {
+    const cred = credentials[providerId];
+    await rt.credentials.load(cred ? { [providerId]: cred } : {});
+  } else {
+    await rt.credentials.load(credentials);
+  }
+  return rt;
+}
 
 const CUSTOM_CHOICE: ProviderChoice = { id: CUSTOM_PROVIDER_ID, name: "自定义地址", apiKey: true, models: [] };
 
-const choices = [...runtime.providerChoices(), CUSTOM_CHOICE];
+const choices = [...catalog.providerChoices(), CUSTOM_CHOICE];
 
 const entries = groupEntries(choices);
 
@@ -564,7 +582,7 @@ function syncRefreshControl(choice: ProviderChoice): void {
 }
 
 function syncModelChoices(): void {
-  for (const fresh of runtime.providerChoices()) {
+  for (const fresh of catalog.providerChoices()) {
     const choice = choiceOf(fresh.id);
     if (choice) choice.models = fresh.models;
   }
@@ -588,7 +606,7 @@ async function refreshLiveLists(wanted: readonly string[], force: boolean): Prom
   syncModelChoices();
   const answer: unknown = await chrome.runtime.sendMessage({ type: REFRESH_LIVE_MODELS, providers: ids, force }).catch(() => undefined);
   liveModels = (await chrome.storage.local.get(LIVE_MODELS_KEY))[LIVE_MODELS_KEY];
-  runtime.applyLiveModels(liveModels);
+  catalog.applyLiveModels(liveModels);
   for (const id of ids) liveLists.set(id, { phase: isRecord(answer) && answer[id] === true ? "read" : "failed", at: Date.now() });
   syncModelChoices();
   const again = ids.filter((id) => liveListsAgain.delete(id));
@@ -597,7 +615,8 @@ async function refreshLiveLists(wanted: readonly string[], force: boolean): Prom
 
 async function ensureFreshCodexCredential(credential: StoredCredential, identity: string): Promise<StoredCredential | undefined> {
   if (credential.type !== "oauth" || !credential.refresh || credential.expires > Date.now() + 60_000) return credential;
-  await runtime.models.getAuth("openai-codex");
+  const rt = await getAuthRuntime("openai-codex");
+  await rt.models.getAuth("openai-codex");
   const key = `${INPROC_CREDENTIAL_PREFIX}openai-codex`;
   const latest = pickCredentials(Object.entries(await chrome.storage.local.get(key)))["openai-codex"];
   if (!latest || await codexIdentity(latest) !== identity) return undefined;
@@ -656,7 +675,7 @@ codexRefreshButton.addEventListener("click", () => {
   void refreshLiveLists([selected.id], true);
 });
 
-void runtime.loadProviderModels().then(() => {
+void catalog.loadProviderModels().then(() => {
   syncModelChoices();
 }, (error: unknown) => console.debug("[sideagent]", "provider model list unavailable", error));
 
@@ -694,16 +713,16 @@ async function refreshCatalog(kind: "custom" | "opendesign", baseUrl: string, fo
     else state.message = custom ? (empty ? "未返回模型" : "更新失败") : "更新失败，显示内置列表";
   };
   state.pending = Promise.resolve().then(async () => {
-    const catalog = await fetchCustomCatalog(baseUrl, apiKey, AbortSignal.timeout(PROBE_TIMEOUT_MS));
-    if (!catalog.models.length) return failed(true);
+    const fetched = await fetchCustomCatalog(baseUrl, apiKey, AbortSignal.timeout(PROBE_TIMEOUT_MS));
+    if (!fetched.models.length) return failed(true);
     if (custom) {
-      customCatalog = catalog;
-      runtime.applyCustomCatalog(catalog);
-      if (savedConnections.get(provider)?.baseUrl === baseUrl) await chrome.storage.local.set({ [CUSTOM_CATALOG_KEY]: catalog });
+      customCatalog = fetched;
+      catalog.applyCustomCatalog(fetched);
+      if (savedConnections.get(provider)?.baseUrl === baseUrl) await chrome.storage.local.set({ [CUSTOM_CATALOG_KEY]: fetched });
     } else {
-      opendesignCatalog = catalog;
-      runtime.applyOpenDesignCatalog(catalog);
-      if (credentials[provider]?.type === "api_key") await chrome.storage.local.set({ [OPENDESIGN_CATALOG_KEY]: catalog });
+      opendesignCatalog = fetched;
+      catalog.applyOpenDesignCatalog(fetched);
+      if (credentials[provider]?.type === "api_key") await chrome.storage.local.set({ [OPENDESIGN_CATALOG_KEY]: fetched });
     }
     if (force) state.message = "已更新";
   }).catch((error: unknown) => {
@@ -940,7 +959,6 @@ async function runProbe(): Promise<ProbeOk | ProbeFail> {
   hideKeyReason();
   setStatus(modelStatus, "正在测试…", "busy");
   const ticker = setInterval(() => setStatus(modelStatus, `正在测试…已等 ${Math.round((performance.now() - started) / 1000)} 秒`, "busy"), 1000);
-  const probe = createModelRuntime((id, credential) => (credential?.type === "oauth" ? writeCredential(id, credential) : undefined));
   const antigravity = value.config.provider === ANTIGRAVITY_ID;
   const timeout = AbortSignal.timeout(antigravity ? 45_000 : PROBE_TIMEOUT_MS);
   const cancel = new AbortController();
@@ -955,17 +973,19 @@ async function runProbe(): Promise<ProbeOk | ProbeFail> {
   setFormPhase("testing");
 
   try {
+    const { createModelRuntime, probeModel } = await import("../inproc/model-runtime.js");
+    const probe = createModelRuntime((id, credential) => (credential?.type === "oauth" ? writeCredential(id, credential) : undefined));
     const savedKey = credentials[value.config.provider];
     const customFallbackUrl = savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl;
     const probeKey = value.config.provider === CUSTOM_PROVIDER_ID
       ? value.key || reusableCustomApiKey(value.config, savedKey, customFallbackUrl)
       : value.key || (savedKey?.type === "api_key" ? savedKey.key ?? "" : "");
-    const probeCredentials = value.config.provider === CUSTOM_PROVIDER_ID || value.key
-      ? { ...credentials, [value.config.provider]: modelCredential(value.config, probeKey) }
-      : credentials;
-    await probe.credentials.load(probeCredentials);
-    await probe.applyCodexCatalog(codexCatalog);
-    probe.applyAntigravityCatalog(antigravityCatalog);
+    const targetCredential = value.config.provider === CUSTOM_PROVIDER_ID || value.key
+      ? modelCredential(value.config, probeKey)
+      : credentials[value.config.provider];
+    await probe.credentials.load(targetCredential ? { [value.config.provider]: targetCredential } : {});
+    if (value.config.provider === "openai-codex") await probe.applyCodexCatalog(codexCatalog);
+    if (value.config.provider === ANTIGRAVITY_ID) probe.applyAntigravityCatalog(antigravityCatalog);
     probe.applyLiveModels(liveModels);
     await probeModel(probe, value.config, AbortSignal.any([timeout, cancel.signal]));
 
@@ -1115,7 +1135,8 @@ async function disconnectProvider(): Promise<boolean> {
     if (modelConfig(stored[INPROC_FAST_CONFIG_KEY])?.provider === id) { keys.push(INPROC_FAST_CONFIG_KEY); notes.push("快速模型已改回主模型。"); }
     if (modelConfig(stored[INPROC_BACKUP_CONFIG_KEY])?.provider === id) { keys.push(INPROC_BACKUP_CONFIG_KEY); notes.push("备用模型已关闭。"); }
     await chrome.storage.local.remove(keys);
-    await runtime.credentials.delete(id);
+    await writeCredential(id, undefined);
+    if (authRuntimePromise) await (await authRuntimePromise).credentials.delete(id);
     return notes.join("");
   });
   connectionDrafts.delete(id);
@@ -1280,7 +1301,8 @@ async function startLogin(hasNativePermission = false): Promise<void> {
         modelInput.value = catalog.current;
       }
     } else {
-      await runtime.models.login(providerId, "oauth", interaction);
+      const rt = await getAuthRuntime(providerId);
+      await rt.models.login(providerId, "oauth", interaction);
     }
     if (attempt.signal.aborted || login !== attempt) return;
     oauthFlow.replaceChildren();
@@ -1337,8 +1359,7 @@ async function clearVoiceKey(): Promise<void> {
 }
 
 function safeResolveModel(target: InprocModelConfig | null) {
-  if (!target) return null;
-  try { return runtime.resolveModel(target); } catch { return null; }
+  return catalog.resolveCapabilityModel(target);
 }
 
 function applyRoleHint(id: string, hint: RoleHint): void {
@@ -1529,7 +1550,6 @@ async function reloadSettings(): Promise<void> {
   await rememberConnections([config, fastConfig, backupConfig], savedConnections);
   for (const current of [config, fastConfig, backupConfig]) if (current && !savedConnections.has(current.provider)) savedConnections.set(current.provider, current);
   credentials = pickCredentials(Object.entries(stored));
-  await runtime.credentials.load(credentials);
   const identity = await codexIdentity(credentials["openai-codex"]);
   if (identity !== codexShownIdentity) {
     codexShownIdentity = identity;
@@ -1543,15 +1563,15 @@ async function reloadSettings(): Promise<void> {
     if (identity) void refreshCodexCatalog(true);
   }
   codexCatalog = stored[CODEX_CATALOG_KEY];
-  await runtime.applyCodexCatalog(codexCatalog);
+  catalog.applyCodexCatalog(codexCatalog, identity);
   antigravityCatalog = stored[ANTIGRAVITY_CATALOG_KEY];
-  runtime.applyAntigravityCatalog(antigravityCatalog);
+  catalog.applyAntigravityCatalog(antigravityCatalog);
   customCatalog = readCustomCatalog(stored[CUSTOM_CATALOG_KEY]);
-  runtime.applyCustomCatalog(customCatalog);
+  catalog.applyCustomCatalog(customCatalog);
   opendesignCatalog = readCustomCatalog(stored[OPENDESIGN_CATALOG_KEY]);
-  runtime.applyOpenDesignCatalog(opendesignCatalog);
+  catalog.applyOpenDesignCatalog(opendesignCatalog);
   liveModels = stored[LIVE_MODELS_KEY];
-  runtime.applyLiveModels(liveModels);
+  catalog.applyLiveModels(liveModels);
   for (const id of liveLists.keys()) if (!(id in credentials)) liveLists.delete(id);
   void refreshLiveLists(Object.keys(credentials).filter((id) => !liveLists.has(id)), false);
   const customBaseUrl = savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl ?? "";
@@ -1733,6 +1753,53 @@ function renderTimbres(current: string): void {
 }
 
 const orbList = $("orb-list");
+const visibleOrbVideos = new Set<HTMLVideoElement>();
+
+function releaseOrbVideo(video: HTMLVideoElement): void {
+  video.pause();
+  if (video.hasAttribute("src")) {
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+function activateOrbVideo(video: HTMLVideoElement): void {
+  const nextSrc = video.dataset.orbSrc;
+  if (!nextSrc || document.hidden || !video.isConnected) return;
+  if (video.getAttribute("src") !== nextSrc) {
+    video.src = nextSrc;
+    video.load();
+  }
+  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    void video.play().catch(() => {});
+  }
+}
+
+// WHY: hidden or offscreen <video src="orbs/*.mp4"> spawns two ~40 MiB H.264 decoder pipelines when settings.html opens; attach src only while visible and unload immediately when hidden.
+const orbVideoObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    const video = entry.target as HTMLVideoElement;
+    if (entry.isIntersecting && !document.hidden) {
+      visibleOrbVideos.add(video);
+      activateOrbVideo(video);
+    } else {
+      visibleOrbVideos.delete(video);
+      releaseOrbVideo(video);
+    }
+  }
+}, { threshold: 0.01 });
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    for (const video of orbList.querySelectorAll("video")) releaseOrbVideo(video);
+  } else {
+    for (const video of visibleOrbVideos) activateOrbVideo(video);
+  }
+});
+window.addEventListener("pagehide", () => {
+  visibleOrbVideos.clear();
+  for (const video of orbList.querySelectorAll("video")) releaseOrbVideo(video);
+});
 
 const sendShortcutList = $("send-shortcut-list");
 
@@ -1763,6 +1830,11 @@ function renderSendShortcuts(current: SendShortcut): void {
 }
 
 function renderOrbStyles(current: OrbStyle): void {
+  for (const old of orbList.querySelectorAll("video")) {
+    orbVideoObserver.unobserve(old);
+    visibleOrbVideos.delete(old);
+    releaseOrbVideo(old);
+  }
   orbList.replaceChildren(...ORB_STYLES.map((style) => {
     const row = document.createElement("div");
     row.className = "radio-row";
@@ -1784,7 +1856,12 @@ function renderOrbStyles(current: OrbStyle): void {
 
     const thumb = style.id === "particles"
       ? Object.assign(document.createElement("span"), { className: "orb-thumb orb-thumb-particles" })
-      : Object.assign(document.createElement("video"), { className: "orb-thumb", src: `orbs/${style.id}.mp4`, muted: true, loop: true, autoplay: !window.matchMedia("(prefers-reduced-motion: reduce)").matches, playsInline: true });
+      : (() => {
+        const video = Object.assign(document.createElement("video"), { className: "orb-thumb", muted: true, loop: true, playsInline: true, preload: "none" });
+        video.dataset.orbSrc = `orbs/${style.id}.mp4`;
+        orbVideoObserver.observe(video);
+        return video;
+      })();
 
     thumb.setAttribute("aria-hidden", "true");
     row.append(pick, thumb);

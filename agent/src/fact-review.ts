@@ -1,6 +1,8 @@
+import type { Message } from "@earendil-works/pi-ai";
 import { answerIdOf, type AnswerCheckHost } from "./answer-check-host.js";
-import { appendCorrections, canFactCheckModel, checkFacts, seenThisRun, worthChecking, type FactCheckInput } from "./fact-check.js";
+import { appendCorrections, canFactCheckModel, checkFacts, runStartIndex, seenThisRun, worthChecking, type FactCheckInput } from "./fact-check.js";
 import { lastAssistantError, type AgentEndEvent } from "./run-messages.js";
+import { hydrateToolImages } from "./tool-image-ref.js";
 
 const BUSY_WAIT_MS = 5_000;
 const BUSY_POLL_MS = 100;
@@ -33,7 +35,12 @@ export class FactReview {
 
     const request = run.goal();
     const history = host.loop()?.agent.state.messages ?? event.messages;
-    const seen = seenThisRun(host.evidence.reads?.messages(history) ?? history, request);
+    const readable = host.evidence.reads?.messages(history) ?? history;
+    const start = runStartIndex(readable, request);
+    const toolImageStore = host.evidence.toolImageStore?.();
+    // WHY: 仅水合当前活跃轮次切片里的外置工具图片供事实核对审阅，不触碰历史已完结轮次的 Blob。
+    const currentSlice = toolImageStore ? await hydrateToolImages(readable.slice(start) as Message[], toolImageStore) : readable.slice(start);
+    const seen = seenThisRun(currentSlice, request);
     const input: FactCheckInput = { request, answer:host.evidence.reads?.assistantText(answer) ?? answer, seen: seen.text, images: seen.images, pageNow: "" };
     const side = host.side(), model = host.models()?.fastModel?.() ?? host.loop()?.model;
     const trace = host.trace(), correlation = trace.traceCorrelation();

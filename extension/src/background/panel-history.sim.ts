@@ -270,3 +270,71 @@ test("压缩后同轮重新收到完整原文，旧回答和后续引用都能�
     assert.equal(conflict.current.has(doc.id), false);
   }
 });
+
+test("PanelHistory：带 blobId 的用户图片附件在 SW 历史与落盘窗口去掉数 MB Base64、只留微缩略图引用", () => {
+  const history = new PanelHistory();
+  const huge = "A".repeat(2_000_000);
+  const thumb = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+
+  for (let i = 0; i < 10; i += 1) {
+    history.record({
+      kind: "user",
+      text: `看图 ${i}`,
+      attachments: [{ type: "image", id: `img-${i}`, blobId: `img-${i}`, name: `shot-${i}.png`, mimeType: "image/png", dataBase64: huge, thumbnail: thumb }],
+    });
+  }
+
+  const all = history.since();
+  assert.equal(all.length, 10);
+  const serializedAll = JSON.stringify(all);
+  assert.ok(!serializedAll.includes(huge.slice(0, 64)), "SW 内存历史不常驻 2MB Base64");
+  assert.ok(serializedAll.includes(thumb), "保留微缩略图供侧栏秒渲染");
+
+  const persisted = history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES);
+  assert.equal(persisted.length, 10, "10 条带图消息轻松留在 256KB 落盘预算内");
+  assert.ok(new TextEncoder().encode(JSON.stringify(persisted)).length < 16_000);
+
+  const retained = history.retainedTurns(new Set());
+  assert.equal(retained.length, 10);
+  const first = retained[0];
+  assert.equal(first?.role === "user" ? first.attachments : undefined, undefined, "retainedTurns 过滤已剥离正文的图片以免触发协议拒收");
+});
+
+test("PanelHistory.retainedTurnsWithBlobs：删单条消息时按需回填保留轮次的用户图片，且 SW 内存节点保持零正文", async () => {
+  const history = new PanelHistory();
+  const thumb = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+  const originalA = "QUFBQQ==";
+  const originalB = "QkJCQg==";
+  const u1 = history.record({
+    kind: "user",
+    text: "第一轮看图",
+    attachments: [{ type: "image", id: "img-a", blobId: "img-a", name: "a.png", mimeType: "image/png", dataBase64: originalA, thumbnail: thumb }],
+  });
+  history.record({ kind: "server", msg: { type: "agent_event", conversationId: "c1", sessionId: "main", event: { kind: "text_delta", delta: "回复1" } } });
+  history.record({ kind: "server", msg: { type: "agent_event", conversationId: "c1", sessionId: "main", event: { kind: "agent_end" } } });
+  const u2 = history.record({
+    kind: "user",
+    text: "第二轮删掉",
+    attachments: [{ type: "image", id: "img-b", blobId: "img-b", name: "b.png", mimeType: "image/png", dataBase64: originalB, thumbnail: thumb }],
+  });
+
+  const blobs = new Map<string, string>([["img-a", originalA], ["img-b", originalB]]);
+  const loadedIds: string[] = [];
+  const turns = await history.retainedTurnsWithBlobs(new Set([u2.seq]), async blobId => {
+    loadedIds.push(blobId);
+    return blobs.get(blobId);
+  });
+
+  assert.deepEqual(loadedIds, ["img-a"], "只回填未删除轮次的附图，不读已删轮次");
+  assert.equal(turns.length, 2);
+  const keptUser = turns[0]!;
+  assert.equal(keptUser.role, "user");
+  assert.equal(keptUser.attachments?.length, 1);
+  assert.equal(keptUser.attachments?.[0]?.type === "image" ? keptUser.attachments[0].dataBase64 : "", originalA);
+
+  const memItem = history.since().find(e => e.seq === u1.seq)?.item;
+  assert.equal(memItem?.kind === "user" && memItem.attachments?.[0]?.type === "image" ? memItem.attachments[0].dataBase64 : "wrong", "", "回填不污染 SW 内存链表节点");
+
+  const missingTurns = await history.retainedTurnsWithBlobs(new Set([u2.seq]), async () => undefined);
+  assert.equal(missingTurns[0]?.role === "user" ? missingTurns[0].attachments : "bad", undefined, "Blob 缺失时优雅跳过不阻塞删除");
+});

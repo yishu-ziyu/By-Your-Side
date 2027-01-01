@@ -53,6 +53,9 @@ import {
   liveViewportOverflows } from "./steps.js";
 import { isStepName, type StepDetail } from "../../../shared/tool-event-for-ui.js";
 import { ArtifactCards } from "./artifact-card.js";
+import { LruMap } from "./conversation-lru.js";
+import { readUserAttachmentBlob, writeUserAttachmentBlob } from "../shared/durable-store.js";
+import { base64ToBlob, makeImageThumbnail } from "../shared/image-thumb.js";
 import { mountErrorCards, type KeyTarget, type KeyTestResult } from "./error-card.js";
 import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
 import { describeModelError, plainError } from "../../../shared/user-facing.js";
@@ -685,9 +688,95 @@ const memoryBody = document.getElementById("memory-body") as HTMLElement;
 
 type ConversationDraft = { text: string; attachments: Attachment[]; ask: PendingAsk | null; pages?: MentionedTab[] };
 
-const conversationDrafts = new Map<string, ConversationDraft>();
+const DRAFT_CACHE_LRU_MAX = 8;
 
-const draftFingerprints = new Map<string, string>();
+const draftFingerprints = new LruMap<string, string>(16);
+
+const conversationDrafts = new LruMap<string, ConversationDraft>(
+  DRAFT_CACHE_LRU_MAX,
+  id => {
+    draftFingerprints.delete(id);
+    if (attachments && attachments.reading(id) === 0) attachments.forget(id);
+  },
+  id => id !== selectedConversationId && (!attachments || attachments.reading(id) === 0),
+);
+
+const activeConversationObjectUrls = new Set<string>();
+const inflightAttachmentWrites = new Map<string, Promise<void>>();
+
+function trackConversationObjectUrl(blob: Blob): string {
+  const url = URL.createObjectURL(blob);
+  activeConversationObjectUrls.add(url);
+
+  return url;
+}
+
+function releaseConversationObjectUrl(url: string): void {
+  if (!activeConversationObjectUrls.delete(url)) return;
+  URL.revokeObjectURL(url);
+}
+
+function revokeConversationObjectUrls(): void {
+  for (const url of activeConversationObjectUrls) URL.revokeObjectURL(url);
+  activeConversationObjectUrls.clear();
+}
+
+function queueAttachmentBlobSave(conversationId: string, id: string, mimeType: string, dataBase64: string, thumbnail?: string): Promise<void> {
+  const key = `${conversationId}\0${id}`;
+  const write = writeUserAttachmentBlob(conversationId, { id, mimeType, dataBase64, thumbnail }).then(() => {}, () => {}).finally(() => {
+    if (inflightAttachmentWrites.get(key) === write) inflightAttachmentWrites.delete(key);
+  });
+  inflightAttachmentWrites.set(key, write);
+
+  return write;
+}
+
+async function openAttachmentOriginal(conversationId: string, blobKey: string): Promise<void> {
+  const key = `${conversationId}\0${blobKey}`;
+  await inflightAttachmentWrites.get(key);
+  const stored = await readUserAttachmentBlob(conversationId, blobKey).catch(() => undefined);
+  if (!stored) return;
+  const url = URL.createObjectURL(stored.blob);
+  window.open(url, "_blank");
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function bindUserAttachmentThumb(
+  img: HTMLImageElement,
+  att: Extract<Attachment, { type: "image" }>,
+  conversationId: string,
+): void {
+  const blobKey = att.blobId ?? att.id;
+  if (att.dataBase64) void queueAttachmentBlobSave(conversationId, blobKey, att.mimeType, att.dataBase64, att.thumbnail);
+
+  if (att.thumbnail) {
+    img.src = att.thumbnail;
+    return;
+  }
+
+  if (att.dataBase64) {
+    const blob = base64ToBlob(att.dataBase64, att.mimeType);
+    const tempUrl = trackConversationObjectUrl(blob);
+    img.src = tempUrl;
+    void makeImageThumbnail(blob).then(thumb => {
+      if (!thumb || !img.isConnected) return;
+      img.src = thumb;
+      releaseConversationObjectUrl(tempUrl);
+    });
+    return;
+  }
+
+  const key = `${conversationId}\0${blobKey}`;
+  void Promise.resolve(inflightAttachmentWrites.get(key))
+    .then(() => readUserAttachmentBlob(conversationId, blobKey))
+    .then(async stored => {
+      if (!stored || !img.isConnected || selectedConversationId !== conversationId) return;
+      const thumb = stored.thumbnail ?? await makeImageThumbnail(stored.blob);
+      if (!img.isConnected || selectedConversationId !== conversationId) return;
+      img.src = thumb ?? trackConversationObjectUrl(stored.blob);
+    })
+    .catch(() => {});
+}
 
 let restoringDraft = false;
 
@@ -1284,6 +1373,7 @@ function renderConversations(): void {
 }
 
 function resetConversationRender(): void {
+  revokeConversationObjectUrls();
   if (inspectChip || inspectTimer) queueInspect(null);
   clearSourceJump();
   sourceTurns.clear();
@@ -2086,7 +2176,7 @@ const sendChangedRuns = new Set<string>();
 
 const deliveredBubbles = new Map<string, HTMLElement>();
 
-const resultByConversation = new Map<string, { summary: string | null; remaining: string[]; unknown: boolean }>();
+const resultByConversation = new LruMap<string, { summary: string | null; remaining: string[]; unknown: boolean }>(16);
 
 let leadDeliveryMode: "explicit" | null = null;
 
@@ -2533,19 +2623,26 @@ function addUserMsg(text: string, all?: Attachment[], requestId?: string): HTMLE
         if (att.note) chip.title = att.note;
         thumbs.appendChild(chip);
       } else if (att.pick) {
-        thumbs.appendChild(pickChip(att.pick, att.type === "image" ? `data:${att.mimeType};base64,${att.dataBase64}` : undefined));
+        const chip = pickChip(att.pick);
+        if (att.type === "image") {
+          const thumb = document.createElement("img");
+          thumb.alt = "";
+          bindUserAttachmentThumb(thumb, att, selectedConversationId);
+          chip.prepend(thumb);
+        }
+        thumbs.appendChild(chip);
       } else if (att.type === "image") {
         const img = document.createElement("img");
         img.className = "user-msg-img-thumb";
-        img.src = `data:${att.mimeType};base64,${att.dataBase64}`;
         img.alt = att.name || "图片附件";
         img.title = att.name || "点击查看原图";
+        const convId = selectedConversationId;
+        const blobKey = att.blobId ?? att.id;
+        bindUserAttachmentThumb(img, att, convId);
+        // WHY: 点击闭包只捕获会话与 blob 键，绝不留住数 MB Base64 原文；点开时按需读 IDB Blob 建临时 ObjectURL。
         img.onclick = (e) => {
           e.stopPropagation();
-          // WHY: Chrome refuses to open a data: address in a tab, so the picture goes through a short-lived one of its own.
-          const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(att.dataBase64), char => char.charCodeAt(0))], { type: att.mimeType }));
-          window.open(url, "_blank");
-          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+          void openAttachmentOriginal(convId, blobKey);
         };
 
         thumbs.appendChild(img);
@@ -2652,7 +2749,7 @@ function activeTabContext(): PageContext | undefined {
   return activeTabInfo?.url ? { tabId: activeTabInfo.id, url: activeTabInfo.url, title: activeTabInfo.title } : undefined;
 }
 
-const separateAskOrigins = new Map<string, string>();
+const separateAskOrigins = new LruMap<string, string>(32);
 const separateReceipts = new Map<string, TaskReceipt>();
 const separateRequests = new Map<string, string>();
 let targetedTask: TaskReceipt | null = null;
@@ -6292,7 +6389,7 @@ function restoreLostSend(): void {
 
 type SendAfterRead = { notice: HTMLElement | null; text: string | null; items: string; target: TaskReceipt | null };
 const sendAfterRead = new Map<string, SendAfterRead>();
-const fileErrorsElsewhere = new Map<string, string[]>();
+const fileErrorsElsewhere = new LruMap<string, string[]>(16);
 
 function forgetSendAfterRead(conversation: string): void {
   sendAfterRead.get(conversation)?.notice?.remove();
@@ -6388,8 +6485,20 @@ function submitInput(input: SubmittedInput, keepDraft = false): boolean {
   for (const oldBtn of messagesEl.querySelectorAll(".notice-continue-btn")) oldBtn.remove();
   if (!panelActivity.running && !held) runStartAt = Date.now();
 
-  const clientAttachments = pendingAtts.length > 0 ? pendingAtts : undefined;
   const conversation = selectedConversationId;
+  const targetConversation = targetedTask?.conversationId ?? selectedConversationId;
+  const clientAttachments = pendingAtts.length > 0
+    ? pendingAtts.map(att => {
+      if (att.type !== "image" || !att.dataBase64) return att;
+      const blobId = att.blobId ?? att.id;
+      void queueAttachmentBlobSave(targetConversation, blobId, att.mimeType, att.dataBase64, att.thumbnail);
+      if (targetConversation !== conversation) {
+        void queueAttachmentBlobSave(conversation, blobId, att.mimeType, att.dataBase64, att.thumbnail);
+      }
+
+      return { ...att, blobId };
+    })
+    : undefined;
 
   const request = {
     requestId: crypto.randomUUID(),

@@ -32,7 +32,9 @@ function isWindowOf(saved: AnswerSource, full: AnswerSource): boolean {
   return win.spans.map(span => full.text.slice(span.start, span.end)).join("\n…\n") === saved.text;
 }
 
-// WHY: 侧栏和历史压缩共用同一轮次边界。旧回答保留自己的原文表，后来复用的文档编号不能改写它。
+// WHY: 侧栏和历史压缩共用同一轮次边界。旧回答保留自己的原文表，后来复用的文档编号不能改写它；按最近轮次做 LRU 上限，防止长会话持续累加原文内存。
+const MAX_SOURCE_RUNS = 16;
+
 export class AnswerSourceTurns {
   private readonly runs = new Map<string, Map<string, AnswerSource>>();
   private readonly ambiguous = new WeakMap<AnswerSourceMap, Set<string>>();
@@ -52,10 +54,18 @@ export class AnswerSourceTurns {
   select(runId?: string | null): void {
     if (!runId || runId === this.runId) return;
     const known = this.runs.get(runId);
-    if (known) this.current = known;
-    else {
+    if (known) {
+      this.runs.delete(runId);
+      this.runs.set(runId, known);
+      this.current = known;
+    } else {
       if (this.runId) this.current = new Map();
       this.runs.set(runId, this.current);
+      while (this.runs.size > MAX_SOURCE_RUNS) {
+        const oldest = this.runs.keys().next().value;
+        if (oldest === undefined) break;
+        this.runs.delete(oldest);
+      }
     }
     this.runId = runId;
   }

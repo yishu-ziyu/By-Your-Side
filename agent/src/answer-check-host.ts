@@ -10,6 +10,7 @@ import type { GoalLedger } from "./goal-ledger.js";
 import type { AgentEndEvent } from "./run-messages.js";
 import type { RunTrace } from "./run-trace.js";
 import type { SideCallHost } from "./side-judgment.js";
+import type { ToolImageStore } from "./tool-image-ref.js";
 
 export type CheckTrace = Pick<RunTrace, "record" | "recordAt" | "prompt" | "traceCorrelation">;
 
@@ -43,6 +44,7 @@ export interface CheckEvidence {
   files(): GoalCheckFile[];
   copyScope(): string;
   copies(current: () => boolean): Promise<{ checks: CopyCheck[]; unavailable: boolean } | null>;
+  toolImageStore?(): ToolImageStore | undefined;
 }
 
 export interface CheckPage {

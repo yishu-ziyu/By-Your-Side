@@ -14,7 +14,13 @@ test("forget 把一个会话在磁盘上的六份数据全删掉，别的会话�
     ["pi:/sessions/----/2026-01-01_other_conv-a.jsonl", { text: "other", directory: false, modifiedAt: 2 }],
     ["pi:/sessions/----/2026-01-02_conv-b.jsonl", { text: "b", directory: false, modifiedAt: 2 }],
     ['artifact:["conv-a","x.png"]', { filename: "x.png", content: "" }],
+    ['artifact-meta:["conv-a","x.png"]', { filename: "x.png", bytes: 0, chars: 0 }],
+    ['attachment-blob:["conv-a","att-1"]', { id: "att-1", mimeType: "image/png", blob: new Blob(["a"]), bytes: 1 }],
+    ['tool-image:["conv-a","img-1"]', { mimeType: "image/png", blob: new Blob(["a"]) }],
     ['artifact:["conv-b","y.png"]', { filename: "y.png", content: "" }],
+    ['artifact-meta:["conv-b","y.png"]', { filename: "y.png", bytes: 0, chars: 0 }],
+    ['attachment-blob:["conv-b","att-2"]', { id: "att-2", mimeType: "image/png", blob: new Blob(["b"]), bytes: 1 }],
+    ['tool-image:["conv-b","img-2"]', { mimeType: "image/png", blob: new Blob(["b"]) }],
   ]);
   const later = (value: unknown) => { const request: { result?: unknown; onsuccess?: () => void } = {}; queueMicrotask(() => { request.result = value; request.onsuccess?.(); }); return request; };
   const inRange = (key: string, range?: { lower: string; upper: string }) => !range || (key >= range.lower && key <= range.upper);
@@ -55,4 +61,7 @@ test("forget 把一个会话在磁盘上的六份数据全删掉，别的会话�
   assert.ok(data.has("pi:/sessions/----/2026-01-01_other_conv-a.jsonl"), "编号后缀相同的其他会话必须保留");
   assert.ok(![...data.keys()].some(key => key.includes("conv-a") && !key.includes("other_conv-a")), "聊天记录和生成文件里不能再有 conv-a");
   assert.ok(data.has('artifact:["conv-b","y.png"]'), "conv-b 的生成文件还在");
+  assert.ok(data.has('artifact-meta:["conv-b","y.png"]'), "conv-b 的元数据索引还在");
+  assert.ok(data.has('attachment-blob:["conv-b","att-2"]'), "conv-b 的用户附件 Blob 还在");
+  assert.ok(data.has('tool-image:["conv-b","img-2"]'), "conv-b 的外置工具图 Blob 还在");
 });

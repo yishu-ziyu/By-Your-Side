@@ -2,6 +2,7 @@ import type { Api, AssistantMessage, ImageContent, Message, Model, TextContent, 
 import { isWriteTool } from "../../shared/effect-policy.js";
 import { harnessFlag } from "../../shared/harness-flags.js";
 import { createHash } from "node:crypto";
+import { isToolImageRefPart } from "./tool-image-ref.js";
 
 export const RUN_CONTEXT_HEADER = "本次运行的上下文，不是用户消息，无需回应这段数据。之前消息前的同类段落只是历史，现状以这一段为准。";
 export const STATE_NOTE_HEADER = "应用状态快照，不是新用户消息";
@@ -56,11 +57,11 @@ export type ContextFitRecord = {
 function resultText(message: ToolResultMessage): string {
   if (message.content.length === 1) {
     const first = message.content[0]!;
-    return first.type === "text" ? first.text : "";
+    return first.type === "text" && !isToolImageRefPart(first) ? first.text : "";
   }
   let out = "";
   for (const part of message.content) {
-    if (part.type === "text") out += part.text;
+    if (part.type === "text" && !isToolImageRefPart(part)) out += part.text;
   }
   return out;
 }
@@ -68,7 +69,7 @@ function resultText(message: ToolResultMessage): string {
 function resultTextLength(message: ToolResultMessage): number {
   let total = 0;
   for (const part of message.content) {
-    if (part.type === "text") total += part.text.length;
+    if (part.type === "text" && !isToolImageRefPart(part)) total += part.text.length;
   }
   return total;
 }
@@ -76,13 +77,13 @@ function resultTextLength(message: ToolResultMessage): number {
 function resultChars(message: ToolResultMessage): number {
   let total = 0;
   for (const part of message.content) {
-    total += part.type === "text" ? part.text.length : ELIDE_MIN_CHARS;
+    total += part.type === "text" && !isToolImageRefPart(part) ? part.text.length : ELIDE_MIN_CHARS;
   }
   return total;
 }
 
 function isImageObject(value: unknown): boolean {
-  return !!value && typeof value === "object" && "type" in value && (value as { type: unknown }).type === "image";
+  return (!!value && typeof value === "object" && "type" in value && (value as { type: unknown }).type === "image") || isToolImageRefPart(value);
 }
 
 function hasSpecialSizeField(value: unknown): boolean {
@@ -213,7 +214,7 @@ function clipResult(message: ToolResultMessage, limit: number): ToolResultMessag
   if (cached) return cached;
   const text = resultText(message);
   const note = `[Showing the first ${limit} of ${text.length} characters; the rest is not in this message. ${recoverable(message.toolCallId)} Continue from offset ${limit}.]`;
-  const clipped: ToolResultMessage = { ...message, content: [{ type: "text", text: `${closePage(text.slice(0, limit))}\n${note}` }, ...message.content.filter(part => part.type === "image")] };
+  const clipped: ToolResultMessage = { ...message, content: [{ type: "text", text: `${closePage(text.slice(0, limit))}\n${note}` }, ...message.content.filter(part => part.type === "image" || isToolImageRefPart(part))] };
   if (!byLimit) { byLimit = new Map(); clipCache.set(message, byLimit); }
   byLimit.set(limit, clipped);
   return clipped;

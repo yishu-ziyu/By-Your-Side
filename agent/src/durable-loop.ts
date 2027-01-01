@@ -20,6 +20,7 @@ import { streamThrough, type AgentLoopOptions } from "./model-stream.js";
 import { acceptTurn, historyForModel, rejectedTurn, toolContext, type ToolMode } from "./tool-turn.js";
 import type { PiSessionPersistence } from "./pi-session-persistence.js";
 import { composeSystemPrompt } from "./system-prompt.js";
+import { collectToolImageKeys, externalizeMessagesToolImages, externalizeToolImages, hydrateToolImages, type ToolImageStore } from "./tool-image-ref.js";
 
 const ctx: Context = BACKGROUND_CONTEXT;
 
@@ -40,6 +41,8 @@ interface DurableLoopOptions extends AgentLoopOptions {
   repairingGoal?: () => boolean;
   inRunContinuation?: () => boolean;
   openStorage?: (conversationId: string) => Promise<Storage>;
+  toolImageStore?: ToolImageStore;
+  externalizeImageMinChars?: number;
 }
 
 const CUSTOM_ENTRY_KIND = "sideagent.custom";
@@ -330,7 +333,10 @@ export class DurableAgentLoop implements AgentLoop {
       attempts: for (let overflows = 0; ; overflows += 1) {
         let bufferedStarts: AssistantMessageEvent[] | null = [];
         let retry: Message[] | null = null;
-        for await (const raw of send(toolContext(view, mode), mode)) {
+        // WHY: 仅在 ContextFit 裁剪完成之后按需水合本轮或留存轮次的可见外置图片，已归档旧轮次直接走文本占位（0 水合、0 拷贝），流结束后局部引用即可被 GC 回收。
+        const hydrated = this.options.toolImageStore ? await hydrateToolImages(view, this.options.toolImageStore) : view;
+        if (signal?.aborted) { out.end(); return; }
+        for await (const raw of send(toolContext(hydrated, mode), mode)) {
           const event = acceptTurn(raw, mode === "repair");
           if (!event) continue;
           if (typeof event === "string") {
@@ -428,7 +434,11 @@ export class DurableAgentLoop implements AgentLoop {
         });
         const repeated = this.noteRepeat(tool.name, args, result.content);
         const hooked = this.hooks.has("tool_result") ? await this.hooks.toolResult({ toolName: tool.name, toolCallId: api.callId, input: args as HookArgs, content: result.content, details: result.details as never, isError: result.isError === true }) : undefined;
-        const content = [...(hooked?.content ?? result.content), ...(repeated ? [{ type: "text" as const, text: repeated }] : [])];
+        const rawContent = [...(hooked?.content ?? result.content), ...(repeated ? [{ type: "text" as const, text: repeated }] : [])];
+        // WHY: 在提交写入 OPFS main.jsonl 之前将工具结果大图外置到独立 Blob 存储，斩断 pi-durable JsonlStorage 内存镜像每图数 MB 常驻。
+        const content = this.options.toolImageStore
+          ? await externalizeToolImages(rawContent, this.options.toolImageStore, { minChars: this.options.externalizeImageMinChars })
+          : rawContent;
         const terminate = "terminate" in result && result.terminate === true;
         return { output: content, details: (hooked?.details ?? result.details) as never, isError: hooked?.isError ?? result.isError === true, ...(terminate ? { control: { terminate: true as const } } : {}) } satisfies ToolExecutionResult;
       },
@@ -571,6 +581,7 @@ export class DurableAgentLoop implements AgentLoop {
         ? { role, content: images?.length ? [{ type: "text", text }, ...images] : text, timestamp }
         : { ...this.blankAssistant(), timestamp, content: [{ type: "text", text }] });
     }
+    const previousImageKeys = this.options.toolImageStore?.delete ? collectToolImageKeys(this.messages) : null;
     await this.conversation.submit({ type: "write", entry: { kind: "sideagent.history", head: "self", model } }, ctx);
     if (this.hasDurableStorage) await this.options.persistence?.clearMessages();
     else await this.options.persistence?.replaceMessages(model as AgentMessage[]);
@@ -578,6 +589,14 @@ export class DurableAgentLoop implements AgentLoop {
     this.contextFit.forgetSent();
     this.runStart = model.length;
     this.lastAssistant = undefined;
+    if (previousImageKeys?.size && this.options.toolImageStore?.delete) {
+      const keptKeys = collectToolImageKeys(model);
+      for (const key of previousImageKeys) {
+        if (!keptKeys.has(key)) {
+          await this.options.toolImageStore.delete(key).catch(() => {});
+        }
+      }
+    }
   }
 
   private async loadTranscript(): Promise<{ hasEntries: boolean; migrationPending: boolean }> {
@@ -674,6 +693,18 @@ export class DurableAgentLoop implements AgentLoop {
     }
     flushPending();
     if (!chunks.length) return;
+    if (this.options.toolImageStore) {
+      const externalizedMigrated: AgentMessage[] = [];
+      for (const chunk of chunks) {
+        if (chunk.kind === "messages") {
+          chunk.messages = await externalizeMessagesToolImages(chunk.messages, this.options.toolImageStore, { minChars: this.options.externalizeImageMinChars });
+          externalizedMigrated.push(...(chunk.messages as AgentMessage[]));
+        } else {
+          externalizedMigrated.push(chunk.message);
+        }
+      }
+      migrated.splice(0, migrated.length, ...externalizedMigrated);
+    }
     if (chunks.length === 1 && chunks[0]!.kind === "messages") {
       await conversation.submit({ type: "write", entry: { kind: MIGRATED_ENTRY_KIND, head: "self", model: chunks[0]!.messages, data: { reset: true, complete: true } } }, ctx);
     } else {

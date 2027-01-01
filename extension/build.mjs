@@ -104,6 +104,60 @@ await esbuild.build({
   if ((await readFile(file, "utf8").catch(() => "")) !== next) await writeFile(file, next);
 }
 
+// WHY: settings.html renders all provider/model choices and role hints without instantiating pi-ai's 1.3 MB builtinModels runtime; generate a <30 KB packed catalog index on build so it never drifts.
+{
+  const { builtinProviders } = await import(path.join(pi, "pi-ai/dist/providers/all.js"));
+  const NEEDS_EXTRA = new Set(["amazon-bedrock", "google-vertex", "azure", "cloudflare-ai-gateway", "cloudflare-workers-ai", "radius"]);
+  const OWN = new Set(["openai-codex", "custom", "opendesign", "commandcode", "antigravity", "github-copilot", "google-ai-ultra", "typesafe", ...NEEDS_EXTRA]);
+  const OAUTH = new Set(["kimi-coding", "github-copilot", "xai", "openai-codex"]);
+  const LABELS = new Map([["kimi-coding", "用 Kimi Code 账号登录"], ["xai", "用 SuperGrok 或 X Premium 登录"]]);
+  const LIST_APIS = new Set(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "mistral-conversations"]);
+  const EXT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const modelCaps = (m) => {
+    const supported = !m.reasoning ? ["off"] : EXT_LEVELS.filter((level) => {
+      const mapped = m.thinkingLevelMap?.[level];
+      if (mapped === null) return false;
+      if (level === "xhigh" || level === "max") return mapped !== undefined;
+      return true;
+    });
+    const distinct = supported.filter((level) => {
+      const mapped = m.thinkingLevelMap?.[level];
+      return !(typeof mapped === "string" && mapped !== level && supported.includes(mapped));
+    });
+    const levels = distinct.length ? distinct : ["off"];
+    return (m.reasoning ? 1 : 0)
+      | (m.input?.includes("image") ? 2 : 0)
+      | (!levels.includes("off") ? 4 : 0)
+      | (!levels.includes("minimal") ? 8 : 0)
+      | (m.thinkingLevelMap?.minimal === "instant" ? 16 : 0);
+  };
+  const rows = builtinProviders()
+    .filter((p) => !NEEDS_EXTRA.has(p.id) && p.id !== "typesafe")
+    .map((p) => {
+      const ms = p.getModels();
+      const liveList = !OWN.has(p.id) && ms.some((m) => LIST_APIS.has(m.api) && Boolean(m.baseUrl) && !m.baseUrl.includes("{"));
+      const pFlags = (p.auth.apiKey ? 1 : 0) | (liveList ? 2 : 0);
+      const oauthLabel = p.auth.oauth && OAUTH.has(p.id) ? LABELS.get(p.id) ?? p.auth.oauth.loginLabel ?? `用 ${p.name} 账号登录` : undefined;
+      let prefix = "";
+      const packed = ms.map((m) => {
+        const cap = String.fromCharCode(97 + modelCaps(m));
+        const slash = m.id.indexOf("/");
+        if (slash > 0) {
+          const nextPrefix = m.id.slice(0, slash + 1);
+          if (nextPrefix === prefix) return `${cap}:${m.id.slice(slash + 1)}`;
+          prefix = nextPrefix;
+          return `${cap}${m.id}`;
+        }
+        prefix = "";
+        return `${cap}${m.id}`;
+      }).join("\n");
+      return oauthLabel ? [p.id, p.name, pFlags, packed, oauthLabel] : [p.id, p.name, pFlags, packed];
+    });
+  const file = path.join(root, "src/shared/provider-catalog.generated.ts");
+  const next = `export type PackedProviderRow = readonly [id: string, name: string, flags: number, models: string, oauthLabel?: string];\nexport const PROVIDER_CATALOG_INDEX: readonly PackedProviderRow[] = ${JSON.stringify(rows)};\n`;
+  if ((await readFile(file, "utf8").catch(() => "")) !== next) await writeFile(file, next);
+}
+
 execFileSync(process.execPath, ["--import", path.join(root, "../node_modules/tsx/dist/loader.mjs"), path.join(root, "../scripts/voice/export-realtime-tools.mts")], { stdio: "ignore" });
 
 const agentSrc = path.join(root, "../agent/src");
@@ -150,9 +204,16 @@ await esbuild.build({
     "content-domops": "src/content/domops.ts",
     "content-effect": "src/content/effect.ts",
     "content-cursor": "src/content/cursor.ts",
-    "content-ask": "src/content/ask.ts",
+    "content-ask": "src/content/ask-shell.ts",
     "content-skills": "src/content/skills.ts",
   },
+});
+
+// WHY: content-ask.js is a thin <15 KB listener shell injected into every page; the full reading/pick/DOM UI and browse-log load via dynamic import() on demand.
+await esbuild.build({
+  ...common,
+  format: "esm",
+  entryPoints: { "content-ask-full": "src/content/ask.ts", "content-browse-log": "src/content/browse-log.ts" },
 });
 
 for (const [from, to] of [

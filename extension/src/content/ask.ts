@@ -488,30 +488,86 @@ function syncCandidateBar(bar: HTMLElement, candidate: SelectionSnapshot | null)
   }
 }
 
-function boot(): void {
-  if (window !== window.top || document.contentType !== 'text/html' || installedAlready()) {
-    return;
+export interface AskShellBridge {
+  host: HTMLElement;
+  root: ShadowRoot;
+  listening: AbortController;
+  setDemonstrationPaused(paused: () => boolean): void;
+  initialSelectionBarOff?: boolean;
+  initialPttLabEnabled?: boolean;
+}
+
+export interface AskFullHandle {
+  onSelection(keyboard?: boolean): void;
+  onPointShortcut(): void;
+  dispatchMessage(raw: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void): void;
+  dispatchConnect(port: chrome.runtime.Port, buffered: readonly unknown[]): void;
+}
+
+type AskMessageListener = (message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => unknown;
+type AskConnectListener = (port: chrome.runtime.Port) => void;
+
+export function mountAskFull(bridge?: AskShellBridge): AskFullHandle {
+  if (!bridge && (window !== window.top || document.contentType !== 'text/html' || installedAlready())) {
+    return { onSelection() {}, onPointShortcut() {}, dispatchMessage(_r, _s, sendResponse) { sendResponse(undefined); }, dispatchConnect() {} };
   }
 
+  const capturedMessageListeners: AskMessageListener[] = [];
+  const capturedConnectListeners: AskConnectListener[] = [];
+  const origAddMessage = chrome.runtime.onMessage.addListener.bind(chrome.runtime.onMessage);
+  const origAddConnect = chrome.runtime.onConnect.addListener.bind(chrome.runtime.onConnect);
+
+  // WHY: capture listeners registered during lazy hydration so the triggering message or port connection replays cleanly once without editing every sub-module.
+  chrome.runtime.onMessage.addListener = ((fn: AskMessageListener) => {
+    capturedMessageListeners.push(fn);
+    origAddMessage(fn as Parameters<typeof chrome.runtime.onMessage.addListener>[0]);
+  }) as typeof chrome.runtime.onMessage.addListener;
+  chrome.runtime.onConnect.addListener = ((fn: AskConnectListener) => {
+    capturedConnectListeners.push(fn);
+    origAddConnect(fn);
+  }) as typeof chrome.runtime.onConnect.addListener;
+
+  try {
+    return bootFull(bridge, capturedMessageListeners, capturedConnectListeners);
+  } finally {
+    chrome.runtime.onMessage.addListener = origAddMessage;
+    chrome.runtime.onConnect.addListener = origAddConnect;
+  }
+}
+
+function bootFull(
+  bridge: AskShellBridge | undefined,
+  capturedMessageListeners: readonly AskMessageListener[],
+  capturedConnectListeners: readonly AskConnectListener[],
+): AskFullHandle {
   (window.__sideagent ??= {}).readMainText = readMainText;
   installSonarPinpoint();
   installMemoryMark();
-installPageAssist();
+  installPageAssist();
   installMarginaliaTracker();
   installGhostHud();
-  const listening = new AbortController();
+  const listening = bridge?.listening ?? new AbortController();
   const { signal } = listening;
   installNudge(signal);
-  installBrowseLog(installDemonstrationCapture(), signal);
+  const demoPaused = installDemonstrationCapture();
+  if (bridge) bridge.setDemonstrationPaused(demoPaused);
+  else installBrowseLog(demoPaused, signal);
   installFloatCard();
-  const previous = document.querySelector(`[${HOST}]`);
-  previous?.setAttribute(RETIRED, '1');
-  previous?.remove();
-  const host = document.createElement('div');
-  host.setAttribute(HOST, '1');
-  host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483645';
+  let host: HTMLElement;
+  let root: ShadowRoot;
+  if (bridge) {
+    host = bridge.host;
+    root = bridge.root;
+  } else {
+    const previous = document.querySelector(`[${HOST}]`);
+    previous?.setAttribute(RETIRED, '1');
+    previous?.remove();
+    host = document.createElement('div');
+    host.setAttribute(HOST, '1');
+    host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483645';
+    root = host.attachShadow({ mode: 'closed' });
+  }
   syncColorTone(host);
-  const root = host.attachShadow({ mode: 'closed' });
   for (const type of ['keydown', 'keypress', 'keyup'] as const) host.addEventListener(type, event => event.stopPropagation());
   root.innerHTML = `<style>${ASK_STYLES}</style>
     <section class="surface" role="dialog" aria-label="划词阅读" hidden>
@@ -535,7 +591,7 @@ installPageAssist();
     <div class="link" aria-hidden="true" hidden></div>
     <div class="restore-wrap" hidden><button class="restore" data-act="restore" aria-label="继续阅读"><span class="restore-goo" aria-hidden="true"><span class="restore-goo-orb"></span><span class="restore-goo-pill"></span></span><span class="restore-fg"><span class="restore-text">继续阅读</span><span class="restore-orb" aria-hidden="true"></span></span></button></div>`;
   root.prepend(createGooFilter('bys-goo', 5.5));
-  document.documentElement.append(host);
+  if (!host.isConnected) document.documentElement.append(host);
   const el = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
 
   el('[data-act="more"]').append(icon(Ellipsis));
@@ -2051,8 +2107,8 @@ installPageAssist();
     }
   });
 
-  let barEnabled = true;
-  let pttLabEnabled = false;
+  let barEnabled = !(bridge?.initialSelectionBarOff ?? false);
+  let pttLabEnabled = bridge?.initialPttLabEnabled ?? false;
   let sendShortcut: SendShortcut = DEFAULT_SEND_SHORTCUT;
 
   const applyBarSetting = (off: boolean) => {
@@ -2413,6 +2469,54 @@ installPageAssist();
     }
   }).catch(() => {
   });
-}
 
-boot();
+  return {
+    onSelection(keyboard = false) {
+      changedSelection(keyboard);
+    },
+    onPointShortcut() {
+      if (pagePick.active()) pagePick.close();
+      else {
+        const sel = selectionSnapshot();
+        if (sel) {
+          snapshot = sel;
+          selectionVersion++;
+          void openReading(true).catch(err => report(plainError(err, '这一步没有成功，请再试一次。')));
+        } else {
+          pagePick.open();
+        }
+      }
+    },
+    dispatchMessage(raw, sender, sendResponse) {
+      let responded = false;
+      let asyncHandled = false;
+      const reply = (value?: unknown) => {
+        if (responded) return;
+        responded = true;
+        sendResponse(value);
+      };
+      for (const listener of capturedMessageListeners) {
+        try {
+          if (listener(raw, sender, reply) === true) asyncHandled = true;
+        } catch {  }
+      }
+      if (!responded && !asyncHandled) reply(undefined);
+    },
+    dispatchConnect(port, buffered) {
+      const portListeners: Array<(msg: unknown) => void> = [];
+      const origPortAdd = port.onMessage.addListener.bind(port.onMessage);
+      port.onMessage.addListener = ((fn: (msg: unknown) => void) => {
+        portListeners.push(fn);
+        origPortAdd(fn);
+      }) as typeof port.onMessage.addListener;
+      try {
+        for (const listener of capturedConnectListeners) listener(port);
+      } finally {
+        port.onMessage.addListener = origPortAdd;
+      }
+      for (const msg of buffered) {
+        for (const fn of portListeners) fn(msg);
+      }
+    },
+  };
+}

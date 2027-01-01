@@ -63,6 +63,8 @@ import { CLEAR_CHAT_HISTORY, BLANK_DRAFT_PREFIX, DRAFT_GENERATION, PANEL_PORT_NA
 import { resolveBackgroundSyncTarget, ensureClearedConversations, isBlankHome } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, exchangeRows, historyKeysToDrop, historyUpdatedAt, storedExchanges, type StoredPanelHistory, type WaitingExchange } from "./panel-history.js";
+import { readUserAttachmentBlob, writeUserAttachmentBlob } from "../shared/durable-store.js";
+import { blobToBase64 } from "../shared/image-thumb.js";
 import { HOST_RECOVERY_KEY, Uplink, type UplinkHandlers } from "./uplink.js";
 import { rememberTaskTab, taskPageContext } from "./task-pages.js";
 import { retryPageNotice } from "./retry-page.js";
@@ -2575,7 +2577,36 @@ function broadcast(msg: BgToPanel): void {
   }
 }
 
+let pendingHistoryBroadcast: Promise<void> | null = null;
+
+function enqueueHistoryBroadcast(waitFor: Promise<unknown> | null, emit: () => void): void {
+  if (!waitFor && !pendingHistoryBroadcast) {
+    emit();
+    return;
+  }
+  const previous = pendingHistoryBroadcast ?? Promise.resolve();
+  const next = previous
+    .then(() => waitFor)
+    .then(() => { if (!disposed) emit(); }, () => { if (!disposed) emit(); })
+    .finally(() => { if (pendingHistoryBroadcast === next) pendingHistoryBroadcast = null; });
+  pendingHistoryBroadcast = next;
+}
+
 function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0], retryOf?: string): ReturnType<PanelHistory["record"]> {
+  // WHY: 必须在用户图片 Blob 真正落盘 IDB 后再广播已剥离 dataBase64 的引用，否则其他侧栏立刻查 IDB 会读空且不会重试。
+  const blobWrites: Promise<void>[] = [];
+  const generatedThumbs = new Map<string, string>();
+  if (item.kind === "user" && item.attachments?.length) {
+    for (const att of item.attachments) {
+      if (att.type === "image" && att.blobId && att.dataBase64) {
+        const blobId = att.blobId;
+        blobWrites.push(
+          writeUserAttachmentBlob(conversationId, { id: blobId, mimeType: att.mimeType, dataBase64: att.dataBase64, thumbnail: att.thumbnail })
+            .then((saved) => { if (saved.thumbnail) generatedThumbs.set(blobId, saved.thumbnail); }, () => {}),
+        );
+      }
+    }
+  }
   const entry = panelHistory.record(item, retryOf);
   if (disposed) return entry;
 
@@ -2589,7 +2620,20 @@ function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0], 
       historyFlushDue = due;
     }
   }
-  broadcast({ kind: "history", entries: [entry] });
+  enqueueHistoryBroadcast(
+    blobWrites.length > 0 ? Promise.all(blobWrites) : null,
+    () => {
+      if (generatedThumbs.size > 0 && entry.item.kind === "user" && entry.item.attachments?.length) {
+        for (const att of entry.item.attachments) {
+          if (att.type === "image" && att.blobId && !att.thumbnail) {
+            const thumb = generatedThumbs.get(att.blobId);
+            if (thumb) att.thumbnail = thumb;
+          }
+        }
+      }
+      broadcast({ kind: "history", entries: [entry] });
+    },
+  );
 
   return entry;
 }
@@ -4110,7 +4154,12 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
             item.msg.type === "agent_event" && ["text_delta", "user_delivery", "user_delivery_stream"].includes(item.msg.event.kind));
           if (changesContext) {
             const windowStart = panelHistory.historyBoundary();
-            await updateHostHistory({ conversationId, windowStart, turns: panelHistory.retainedTurns(drop) });
+            const turns = await panelHistory.retainedTurnsWithBlobs(drop, async blobId => {
+              const stored = await readUserAttachmentBlob(conversationId, blobId).catch(() => undefined);
+
+              return stored ? blobToBase64(stored.blob) : undefined;
+            });
+            await updateHostHistory({ conversationId, windowStart, turns });
           }
           const removed = panelHistory.deleteEntries(drop);
           await saveHistory();
@@ -4184,6 +4233,12 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
   }
 
 function syncPanel(rawPort: chrome.runtime.Port, afterSeq?: number) {
+ if (pendingHistoryBroadcast) {
+  void pendingHistoryBroadcast.then(() => {
+   if (!disposed && connectedPanels.has(rawPort) && panelConversation(rawPort) === conversationId) syncPanel(rawPort, afterSeq);
+  });
+  return;
+ }
  reconcileControlRun();
 
  const port = {
