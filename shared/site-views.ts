@@ -44,7 +44,7 @@ export function sitePage(value: string) {
   const path = url.pathname;
   if (/^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(url.hostname)) {
     if (/^\/\w+\/status\/\d+(?:\/|$)/.test(path)) return "post";
-    if (/^\/i\/bookmarks(?:\/|$)/.test(path)) return "bookmarks";
+    if (/^\/i\/(?:bookmarks|history(?:\/likes)?)(?:\/|$)/.test(path)) return "bookmarks";
     if (/^\/(?:home|explore|search)\/?$/.test(path)) return "timeline";
     if (/^\/(?!i(?:\/|$)|settings|messages|notifications|compose|login|logout|account|intent|jobs)\w{1,15}(?:\/(?:media|with_replies|likes))?\/?$/.test(path)) return "profile";
   }

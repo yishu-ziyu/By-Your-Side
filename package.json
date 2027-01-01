@@ -49,6 +49,7 @@
     "climb": "tsx scripts/maintenance/climb.mts",
     "eval:dialogue": "tsx eval/harness/dialogue.mts",
     "lab": "node scripts/maintenance/lab.mjs",
+    "site:lab": "tsx scripts/maintenance/site-probe-lab.mts",
     "gallery": "node scripts/maintenance/lab.mjs gallery",
     "frames": "tsx scripts/acceptance/real-path/recording.mts"
   },
