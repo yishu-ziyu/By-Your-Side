@@ -104,6 +104,7 @@ interface Note {
   text: string;
   words: number;
   asleep: boolean;
+  renderedReceipt: string;
 }
 
 interface Options {
@@ -318,6 +319,20 @@ export function installPageNotes(options: Options) {
     note.body.classList.toggle('err', failed);
     relayout();
     if (save && !busy && !failed) persistNote(note, record);
+    if (save && !busy && record.requestId) {
+      const receiptKey = `${record.requestId}:${turn.state}:${turn.answer}`;
+      if (note.renderedReceipt !== receiptKey) {
+        note.renderedReceipt = receiptKey;
+        // WHY: inline page translations and margin notes bypass the selection card, so report reading_rendered directly for reading_display telemetry.
+        void chrome.runtime.sendMessage({
+          type: 'reading_rendered',
+          threadId: note.threadId,
+          requestId: record.requestId,
+          surface: note.marked ? 'note' : 'translation',
+          text: note.body.innerText ?? '',
+        }).catch(() => { note.renderedReceipt = ''; });
+      }
+    }
   }
 
   function create(record: ReadingRecord, range: Range, anchor: { block: Element; inside: boolean }): Note {
@@ -389,7 +404,7 @@ export function installPageNotes(options: Options) {
 
     box.append(body, acts);
     shadow.append(style, gooSvg, box);
-    const note: Note = { threadId: record.threadId, record, range, block: anchor.block, host, untone, box, body, margin, marked: !translation, text: '', words: 0, asleep: false };
+    const note: Note = { threadId: record.threadId, record, range, block: anchor.block, host, untone, box, body, margin, marked: !translation, text: '', words: 0, asleep: false, renderedReceipt: '' };
     shadow.addEventListener('pointerdown', event => { if ((event.target as Element).closest('button')) event.preventDefault(); });
     shadow.addEventListener('click', event => {
       const button = (event.target as Element).closest<HTMLElement>('button');

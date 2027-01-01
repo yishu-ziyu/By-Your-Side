@@ -12,9 +12,10 @@ import { kimiCodingOAuth } from "@earendil-works/pi-ai/auth/oauth/kimi-coding";
 import { openaiCodexOAuth } from "@earendil-works/pi-ai/auth/oauth/openai-codex";
 import { xaiOAuth } from "@earendil-works/pi-ai/auth/oauth/xai";
 import type { ModelPort, ModelPortObserver } from "@sideagent/agent/browser-core";
-import { isTransientModelError, retryWhenBusy } from "../../../shared/provider-busy.js";
+import { isPermanentModelError, isTransientModelError, permanentModelErrorKind, retryWhenBusy, type PermanentModelErrorKind } from "../../../shared/provider-busy.js";
 import { cleanReply, cleanReplyStream } from "./clean-reply.js";
-import { NO_MODEL_TEXT, isProviderBusyError } from "../../../shared/user-facing.js";
+import { NO_MODEL_TEXT, isProviderBusyError, isQuotaError } from "../../../shared/user-facing.js";
+import { FAST_MODEL_ALERT_EVENT, FAST_MODEL_ALERT_QUERY, type FastModelAlert } from "../shared/auxiliary-alert.js";
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { servedModelId } from "../../../shared/retired-models.js";
 import { gatedCall, gatedStream, ProviderGate, type QueuePurpose } from "./provider-gate.js";
@@ -80,18 +81,49 @@ export interface ProviderChoice {
   liveList?: boolean;
 }
 
+function syncHash(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
 export class MirroredCredentialStore extends InMemoryCredentialStore {
   constructor(private readonly persist: (providerId: string, credential: Credential | undefined) => Promise<void> | void) {
     super();
   }
 
   private readonly loaded = new Map<string, string>();
+  private readonly fingerprints = new Map<string, string>();
+  private readonly watchers = new Set<(providerId: string) => void>();
+
+  fingerprint(providerId: string): string {
+    return this.fingerprints.get(providerId) ?? "none";
+  }
+
+  onChange(listener: (providerId: string) => void): () => void {
+    this.watchers.add(listener);
+    return () => { this.watchers.delete(listener); };
+  }
+
+  private noteCredential(providerId: string, serialized: string | undefined): void {
+    const next = serialized ? syncHash(serialized) : "none";
+    if ((this.fingerprints.get(providerId) ?? "none") === next) return;
+    if (next === "none") this.fingerprints.delete(providerId);
+    else this.fingerprints.set(providerId, next);
+    for (const listener of this.watchers) listener(providerId);
+  }
 
   async load(all: StoredCredentials): Promise<void> {
     for (const { providerId } of await super.list()) {
       if (providerId in all) continue;
       this.loaded.delete(providerId);
       await super.delete(providerId);
+      this.noteCredential(providerId, undefined);
     }
 
     for (const [providerId, credential] of Object.entries(all)) {
@@ -101,6 +133,7 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
       if (this.loaded.get(providerId) === stored) continue;
       this.loaded.set(providerId, stored);
       await super.modify(providerId, async () => credential as Credential);
+      this.noteCredential(providerId, stored);
     }
   }
 
@@ -108,7 +141,10 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
     const before = await super.read(providerId);
     const after = await super.modify(providerId, fn, options);
 
-    if (after !== before) await this.persist(providerId, after);
+    if (after !== before) {
+      this.noteCredential(providerId, after ? JSON.stringify(after) : undefined);
+      await this.persist(providerId, after);
+    }
 
     return after;
   }
@@ -116,6 +152,7 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
   override async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
     this.loaded.delete(providerId);
     await super.delete(providerId, options);
+    this.noteCredential(providerId, undefined);
     await this.persist(providerId, undefined);
   }
 }
@@ -532,12 +569,80 @@ const pause = (ms: number, signal: AbortSignal | undefined) => new Promise<void>
   signal?.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true });
 });
 
+// WHY: non-thinking auxiliary calls (e.g. reading_kind maxTokens=60) share max_tokens with thinking when falling back to a thinking model; match side-judgment.ts thinking headroom.
+const THINKING_ROOM_TOKENS = 2048;
+
+let latestFastModelAlert: FastModelAlert | null = null;
+let alertQueryListenerInstalled = false;
+
+function ensureFastAlertQueryListener(): void {
+  if (alertQueryListenerInstalled || typeof chrome === "undefined" || !chrome.runtime?.onMessage?.addListener) return;
+  alertQueryListenerInstalled = true;
+  chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id || sender.tab || !raw || typeof raw !== "object") return;
+    if ((raw as { type?: unknown }).type !== FAST_MODEL_ALERT_QUERY) return;
+    sendResponse({ alert: latestFastModelAlert });
+    return true;
+  });
+}
+
+function sameModelIdentity(a: Model<Api> | undefined, b: Model<Api> | undefined): boolean {
+  return !!a && !!b && a.provider === b.provider && a.id === b.id && (a.baseUrl ?? "") === (b.baseUrl ?? "");
+}
+
+function configIdentity(config: InprocModelConfig | null): string {
+  return config ? `${config.provider}\0${config.modelId}\0${config.baseUrl ?? ""}` : "";
+}
+
 function createCoreModelPort(
   runtime: ModelRuntime,
   selectedConfig: () => InprocModelConfig | null,
   fastConfig: () => InprocModelConfig | null,
   backupConfig: () => InprocModelConfig | null,
 ): ModelPort {
+  ensureFastAlertQueryListener();
+  latestFastModelAlert = null;
+  const tripped = new Map<string, PermanentModelErrorKind>();
+  let activeFastAlert: FastModelAlert | null = null;
+  let lastFastKey = configIdentity(fastConfig());
+  let lastBackupKey = configIdentity(backupConfig());
+
+  const publishFastAlert = (alert: FastModelAlert | null): void => {
+    if ((activeFastAlert?.signature ?? null) === (alert?.signature ?? null)) return;
+    activeFastAlert = alert;
+    latestFastModelAlert = alert;
+    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+      void chrome.runtime.sendMessage({ type: FAST_MODEL_ALERT_EVENT, alert }).catch(() => {});
+    }
+  };
+
+  const clearTrippedPrefix = (prefix: string): void => {
+    for (const key of [...tripped.keys()]) {
+      if (key.startsWith(prefix)) tripped.delete(key);
+    }
+  };
+
+  runtime.credentials.onChange((providerId) => {
+    clearTrippedPrefix(`${providerId}\0`);
+    if (activeFastAlert?.provider === providerId) publishFastAlert(null);
+  });
+
+  const syncAuxiliaryConfigs = (): void => {
+    const nextFast = configIdentity(fastConfig());
+    if (nextFast !== lastFastKey) {
+      if (lastFastKey) clearTrippedPrefix(`${lastFastKey}\0`);
+      if (nextFast) clearTrippedPrefix(`${nextFast}\0`);
+      lastFastKey = nextFast;
+      publishFastAlert(null);
+    }
+    const nextBackup = configIdentity(backupConfig());
+    if (nextBackup !== lastBackupKey) {
+      if (lastBackupKey) clearTrippedPrefix(`${lastBackupKey}\0`);
+      if (nextBackup) clearTrippedPrefix(`${nextBackup}\0`);
+      lastBackupKey = nextBackup;
+    }
+  };
+
   const selectedModel = (provider: string, id: string): Model<Api> | undefined => {
     const config = selectedConfig();
 
@@ -548,6 +653,48 @@ function createCoreModelPort(
     if (!config) return undefined;
 
     try { return runtime.resolveModel(config); } catch { return undefined; }
+  };
+
+  const breakerKey = (model: Model<Api>): string =>
+    `${model.provider}\0${model.id}\0${model.baseUrl ?? ""}\0${runtime.credentials.fingerprint(model.provider)}`;
+
+  const isTripped = (model: Model<Api>): boolean => tripped.has(breakerKey(model));
+
+  const isAuxiliaryFast = (model: Model<Api>): boolean => {
+    const fast = resolveOptional(fastConfig());
+    const main = resolveOptional(selectedConfig());
+    return sameModelIdentity(model, fast) && !sameModelIdentity(model, main);
+  };
+
+  const recordPermanentError = (model: Model<Api>, error: unknown): PermanentModelErrorKind | null => {
+    syncAuxiliaryConfigs();
+    const message = error instanceof Error ? error.message : String(error);
+    const permanent = permanentModelErrorKind(message);
+    if (!permanent) return null;
+    const key = breakerKey(model);
+    tripped.set(key, permanent);
+    if (isAuxiliaryFast(model)) {
+      publishFastAlert({ signature: syncHash(key), provider: model.provider, modelId: model.id, kind: permanent });
+    }
+    return permanent;
+  };
+
+  const recordOutcome = (model: Model<Api>, reply: AssistantMessage): void => {
+    syncAuxiliaryConfigs();
+    const key = breakerKey(model);
+    if (reply.stopReason === "error") {
+      const permanent = permanentModelErrorKind(reply.errorMessage);
+      if (!permanent) return;
+      tripped.set(key, permanent);
+      if (isAuxiliaryFast(model)) {
+        publishFastAlert({ signature: syncHash(key), provider: model.provider, modelId: model.id, kind: permanent });
+      }
+      return;
+    }
+    if (reply.stopReason !== "aborted") {
+      tripped.delete(key);
+      if (isAuxiliaryFast(model) && activeFastAlert) publishFastAlert(null);
+    }
   };
 
   const withHeaders = (model: Model<Api>, options: Parameters<ModelPort["streamSimple"]>[2]) => {
@@ -580,7 +727,17 @@ function createCoreModelPort(
   const stream = (model: Model<Api>, context: Parameters<ModelPort["streamSimple"]>[1], options: Parameters<ModelPort["streamSimple"]>[2], observer: ModelPortObserver) => {
     const startedAt = Date.now();
     const source = runtime.models.streamSimple(model, context, withHeaders(model, options));
-    void source.result().then(reply => { reportCall(observer.onCall, model, context, options, startedAt, reply); });
+    // WHY: record permanent auth/404 failures before downstream stream.result() waiters resume, and handle rejected streams so they trip the breaker without unhandled rejections.
+    void source.result().then(
+      reply => {
+        recordOutcome(model, reply);
+        reportCall(observer.onCall, model, context, options, startedAt, reply);
+      },
+      (error: unknown) => {
+        recordPermanentError(model, error);
+        reportCall(observer.onCall, model, context, options, startedAt, null);
+      },
+    );
 
     return cleanReplyStream(source);
   };
@@ -602,10 +759,76 @@ function createCoreModelPort(
     return reply;
   };
 
+  const callFallback = async (
+    target: Model<Api>,
+    from: Model<Api>,
+    context: Parameters<ModelPort["completeSimple"]>[1],
+    options: Parameters<ModelPort["completeSimple"]>[2],
+    observer: ModelPortObserver,
+  ): Promise<AssistantMessage> => {
+    const [lowest] = thinkingProfile(target).levels;
+    console.debug("[sideagent]", `side call switched to fallback: ${from.provider}/${from.id} -> ${target.provider}/${target.id}`);
+    const { maxTokens, signal, sessionId, temperature } = options ?? {};
+    const job = options && "job" in options && typeof options.job === "string" ? options.job : undefined;
+    const reasoning = lowest === "off" ? undefined : lowest;
+    // WHY: when a non-thinking auxiliary call falls back to an adaptive-thinking model, thinking shares max_tokens so we must add headroom unless the caller already budgeted for reasoning.
+    const fallbackMaxTokens = maxTokens !== undefined && !options?.reasoning && reasoning !== undefined
+      ? maxTokens + THINKING_ROOM_TOKENS : maxTokens;
+    const reply = await completeWhenFree(target, context, {
+      maxTokens: fallbackMaxTokens, signal, sessionId, reasoning,
+      ...(target.api !== "openai-codex-responses" && temperature !== undefined ? { temperature } : {}),
+      ...(queueOptions(options).purpose === "main" ? { userWaiting: true } : {}),
+      ...(job ? { job } : {}),
+    } as Parameters<ModelPort["completeSimple"]>[2], observer);
+    recordOutcome(target, reply);
+    return reply;
+  };
+
+  const shouldFallbackAuxiliary = (reply: AssistantMessage): boolean =>
+    isPermanentModelError(reply.errorMessage) || isTransientModelError(reply) || isQuotaError(reply.errorMessage);
+
+  const auxiliaryFallbackChain = (exclude: Model<Api>): Model<Api>[] => {
+    const list: Model<Api>[] = [];
+    for (const candidate of [resolveOptional(selectedConfig()), resolveOptional(backupConfig())]) {
+      if (!candidate || sameModelIdentity(candidate, exclude) || list.some(item => sameModelIdentity(item, candidate))) continue;
+      if (!isTripped(candidate)) list.push(candidate);
+    }
+    return list;
+  };
+
+  const runFallbackChain = async (
+    from: Model<Api>,
+    candidates: readonly Model<Api>[],
+    context: Parameters<ModelPort["completeSimple"]>[1],
+    options: Parameters<ModelPort["completeSimple"]>[2],
+    observer: ModelPortObserver,
+    initial?: AssistantMessage,
+  ): Promise<AssistantMessage | undefined> => {
+    let last = initial;
+    for (const candidate of candidates) {
+      if (options?.signal?.aborted || isTripped(candidate)) continue;
+      last = await callFallback(candidate, from, context, options, observer);
+      if (last.stopReason !== "error" || options?.signal?.aborted || !shouldFallbackAuxiliary(last)) return last;
+    }
+    return last;
+  };
+
   const port = (observer: ModelPortObserver): ModelPort => ({
     getModel: (provider, id) => selectedModel(provider, id) ?? runtime.models.getModel(provider, id),
-    fastModel: () => resolveOptional(fastConfig()),
-    backupModel: () => resolveOptional(backupConfig()),
+    fastModel: () => {
+      syncAuxiliaryConfigs();
+      const fast = resolveOptional(fastConfig());
+      if (!fast) return undefined;
+      const main = resolveOptional(selectedConfig());
+      return !sameModelIdentity(fast, main) && isTripped(fast) ? undefined : fast;
+    },
+    backupModel: () => {
+      syncAuxiliaryConfigs();
+      const backup = resolveOptional(backupConfig());
+      if (!backup) return undefined;
+      const main = resolveOptional(selectedConfig());
+      return !sameModelIdentity(backup, main) && isTripped(backup) ? undefined : backup;
+    },
     providerName: provider => FEATURED_PROVIDERS.find(p => p.id === provider)?.label ?? runtime.models.getProviders().find(p => p.id === provider)?.name,
     async getAvailable(provider, options) {
       const available = await runtime.models.getAvailable(provider, options);
@@ -620,22 +843,41 @@ function createCoreModelPort(
 
       return [...available, selected];
     },
-    streamSimple: (model, context, options) => gatedStream(gate, model, "main", options?.signal, () => stream(model, context, options, observer), observer.onWait, queueOptions(options).onQueued),
+    streamSimple: (model, context, options) => {
+      syncAuxiliaryConfigs();
+      return gatedStream(gate, model, "main", options?.signal, () => stream(model, context, options, observer), observer.onWait, queueOptions(options).onQueued);
+    },
     async completeSimple(model, context, options) {
-      const reply = await completeWhenFree(model, context, options, observer);
+      syncAuxiliaryConfigs();
+      const auxiliaryFast = isAuxiliaryFast(model);
+      if (auxiliaryFast && isTripped(model) && !options?.signal?.aborted) {
+        const fastSkip = await runFallbackChain(model, auxiliaryFallbackChain(model), context, options, observer);
+        if (fastSkip) return fastSkip;
+      }
+
+      let reply: AssistantMessage;
+      try {
+        reply = await completeWhenFree(model, context, options, observer);
+      } catch (error) {
+        if (recordPermanentError(model, error) && auxiliaryFast && !options?.signal?.aborted) {
+          const recovered = await runFallbackChain(model, auxiliaryFallbackChain(model), context, options, observer);
+          if (recovered) return recovered;
+        }
+        throw error;
+      }
+      recordOutcome(model, reply);
+
+      if (reply.stopReason !== "error" || options?.signal?.aborted) return reply;
+
+      if (auxiliaryFast) {
+        if (!shouldFallbackAuxiliary(reply)) return reply;
+        return await runFallbackChain(model, auxiliaryFallbackChain(model), context, options, observer, reply) ?? reply;
+      }
+
       const backup = resolveOptional(backupConfig());
+      if (!backup || sameModelIdentity(backup, model) || isTripped(backup) || !isTransientModelError(reply)) return reply;
 
-      if (reply.stopReason !== "error" || options?.signal?.aborted || !backup || `${backup.provider}/${backup.id}` === `${model.provider}/${model.id}` || !isTransientModelError(reply)) return reply;
-
-      const [lowest] = thinkingProfile(backup).levels;
-      console.debug("[sideagent]", `side call switched to backup: ${model.provider}/${model.id} -> ${backup.provider}/${backup.id}`);
-
-      const { maxTokens, signal, sessionId, temperature } = options ?? {};
-      return complete(backup, context, {
-        maxTokens, signal, sessionId, reasoning: lowest === "off" ? undefined : lowest,
-        ...(backup.api !== "openai-codex-responses" && temperature !== undefined ? { temperature } : {}),
-        ...(queueOptions(options).purpose === "main" ? { userWaiting: true } : {}),
-      }, observer);
+      return callFallback(backup, model, context, options, observer);
     },
     observe: port,
     pi: runtime.models,

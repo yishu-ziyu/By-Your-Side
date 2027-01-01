@@ -2170,9 +2170,18 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 .send-confirm-site { margin:var(--s-1) 0 0; color:var(--text-tertiary); font-size:var(--fs-meta); overflow-wrap:anywhere; }
 .send-confirm-impact { margin: var(--s-1) 0 0; color: var(--text-secondary); font-size: var(--fs-ui); }
 .send-confirm-quote { margin:var(--s-5) 0; padding:0; border:0; background:transparent; font-size:var(--fs-read); line-height:1.8; color:var(--text-primary); overflow-wrap:anywhere; }
+.send-confirm-changed-note { margin:var(--s-2) 0 0; padding:var(--s-2) var(--s-3); border:1px solid color-mix(in srgb, var(--warn) 28%, transparent); border-radius:var(--r-sm); background:color-mix(in srgb, var(--warn) 12%, transparent); color:var(--text-primary); font-size:var(--fs-meta); font-weight:500; }
 .send-confirm-fields { display:grid; grid-template-columns:fit-content(40%) minmax(0,1fr); gap:var(--s-1) var(--s-3); max-height:40vh; overflow-y:auto; margin:var(--s-3) 0 0; }
 .send-confirm-fields dt { color:var(--text-tertiary); overflow-wrap:anywhere; }
+.send-confirm-fields dt[data-changed="true"] { color:var(--warn); font-weight:500; }
+.send-confirm-changed-tag { display:inline-block; margin-left:var(--s-1); padding:0 var(--s-1); border-radius:var(--r-tail); background:color-mix(in srgb, var(--warn) 14%, transparent); color:var(--warn); font-size:var(--fs-micro); font-weight:500; vertical-align:baseline; }
 .send-confirm-fields dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.send-confirm-fields dd[data-changed="true"] { padding:2px var(--s-2); margin:-2px calc(-1 * var(--s-2)); border-radius:var(--r-tail); background:color-mix(in srgb, var(--warn) 10%, transparent); }
+.send-confirm-diff { display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:var(--s-1); }
+.send-confirm-prev { color:var(--text-tertiary); text-decoration:line-through; }
+.send-confirm-arrow { color:var(--warn); font-weight:600; }
+.send-confirm-now { color:var(--text-primary); font-weight:500; }
+.send-confirm-prev-note { display:block; color:var(--text-tertiary); font-size:var(--fs-meta); }
 .send-confirm-fields:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .send-confirm-tech { margin-top: var(--s-2); font-size: var(--fs-meta); color: var(--text-tertiary); }
 .send-confirm-tech summary { cursor: pointer; }

@@ -1,5 +1,6 @@
 import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel, SimpleStreamOptions, TextContent } from "@earendil-works/pi-ai";
 import { thinkingProfile } from "../../shared/model-capabilities.js";
+import { isPermanentModelError } from "../../shared/permanent-model-error.js";
 import { GOAL_CHECK_FORMAT_SUFFIX } from "../../shared/trace-sanitize.js";
 import type { ModelPort } from "./agent-loop.js";
 import { forJob } from "./model-job.js";
@@ -204,6 +205,10 @@ export async function sideJudgment<T>(host: SideCallHost, model: Model<Api>, spe
     } catch (caught) {
       lastError = caught instanceof Error ? caught.message : String(caught);
       const aborted = abortReason(attemptSignal);
+      if (!aborted && isPermanentModelError(lastError)) {
+        report("provider_error");
+        fail("provider_error", caught instanceof Error ? caught : undefined);
+      }
       transient(aborted ?? "request_failed", aborted ?? "provider_error");
       continue;
     }
@@ -234,6 +239,11 @@ export async function sideJudgment<T>(host: SideCallHost, model: Model<Api>, spe
       }
 
       lastError = reply.errorMessage;
+      // WHY: permanent auth or missing-model failures (401/403/404) never succeed on an immediate retry and would double the failure storm.
+      if (isPermanentModelError(reply.errorMessage)) {
+        report("provider_error");
+        fail("provider_error");
+      }
       transient("provider_error", "provider_error");
       continue;
     }

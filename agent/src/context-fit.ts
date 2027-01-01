@@ -14,8 +14,11 @@ const RECEIPT_CHARS = 300;
 const CLIP_MIN_CHARS = 2000;
 const RESULT_SHOWN_CHARS = 48_000;
 const FETCH_SHOWN_CHARS = 16_000;
-const ARCHIVE_AT_TOKENS = 100_000;
-const ARCHIVE_MIN_TOKENS = 8_000;
+const COMPLETED_RUNS_KEEP_MAX = 2;
+const COMPLETED_RUNS_KEEP_CHARS = 32_000;
+const COMPLETED_RUNS_ARCHIVE_AT_CHARS = 40_000;
+const COMPLETED_RUNS_MIN_SAVED_CHARS = 12_000;
+const PROJECTION_HEADROOM_CHARS = 3_000;
 const CACHE_LIFETIME_MS = 15 * 60_000;
 const START_AT = 0.75;
 const SHRINK_TO = 0.5;
@@ -402,7 +405,7 @@ function isGoalCheckRetryBoundary(messages: readonly Message[], start: number, n
 
 interface PastRun { start: number; end: number; context: RunContext; report: AssistantMessage }
 
-function archivableRuns(messages: readonly Message[], floor: number): PastRun[] {
+function completedRuns(messages: readonly Message[], floor: number): PastRun[] {
   const rawBoundaries = messages.flatMap((message, start) => {
     const context = runContext(message);
     return context ? [{ start, context }] : [];
@@ -418,12 +421,11 @@ function archivableRuns(messages: readonly Message[], floor: number): PastRun[] 
     if (boundaries[i]!.start <= floor) { current = boundaries[i]; break; }
   }
   if (!current) return [];
-  const keep = new Set([current.start, ...boundaries.filter(item => item.start < current.start).slice(-2).map(item => item.start)]);
   const past: PastRun[] = [];
   for (let i = 0; i < boundaries.length; i += 1) {
     const run = boundaries[i]!;
     const end = boundaries[i + 1]?.start ?? messages.length;
-    if (end > floor || keep.has(run.start)) continue;
+    if (run.start >= current.start || end > floor) continue;
     let report: AssistantMessage | undefined;
     for (let k = end - 1; k >= run.start; k -= 1) {
       const candidate = messages[k]!;
@@ -432,6 +434,28 @@ function archivableRuns(messages: readonly Message[], floor: number): PastRun[] 
     if (report) past.push({ ...run, end, report });
   }
   return past;
+}
+
+function archivableRuns(
+  messages: readonly Message[],
+  floor: number,
+  visibleRunSize: (run: PastRun) => number,
+  archivedThrough = -Infinity,
+): PastRun[] {
+  const completed = completedRuns(messages, floor);
+  if (!completed.length) return [];
+  // WHY: 已完结旧轮次按可见字符预算保留（最多 2 轮且总长不超过预算），与超大模型窗口解耦，避免前 1–2 轮的巨型网页与历史截图拖慢后续追问。
+  const keep = new Set<number>();
+  let keptChars = 0;
+  for (let i = completed.length - 1; i >= 0 && keep.size < COMPLETED_RUNS_KEEP_MAX; i -= 1) {
+    const run = completed[i]!;
+    if (messages[run.start]!.timestamp <= archivedThrough) break;
+    const chars = visibleRunSize(run);
+    if (keptChars + chars > COMPLETED_RUNS_KEEP_CHARS) break;
+    keep.add(run.start);
+    keptChars += chars;
+  }
+  return completed.filter(run => !keep.has(run.start));
 }
 
 function archivedHeader(header: Message, context: RunContext, report: AssistantMessage): Message {
@@ -458,6 +482,9 @@ function archivedView(messages: readonly Message[], runs: readonly PastRun[]): r
   return view;
 }
 
+const isLlmTurnMessage = (message: Message): boolean =>
+  message.role === "user" || message.role === "assistant" || message.role === "toolResult";
+
 export class ContextFit {
   private readonly elided = new Set<string>();
   private readonly elidedArgs = new Set<string>();
@@ -477,11 +504,17 @@ export class ContextFit {
   forgetSent(): void { this.lastMessages = []; }
 
   showsInNextRun(text: string, loaded: readonly Message[]): boolean {
-    const messages = this.lastMessages.length ? this.lastMessages : loaded;
+    // WHY: DurableAgentLoop.request() 在回复落库前把含 role="system" 的旧快照传给 fit()，this.lastMessages 缺少刚结束轮次的 assistant(stop)；仅比较对话轮次消息（排除 system/custom）后优先采用更新的 loaded，并预留投影增幅余量，杜绝「页面未变化」悬空指针。
+    const llmLoaded = loaded.filter(isLlmTurnMessage);
+    const llmLast = this.lastMessages.filter(isLlmTurnMessage);
+    const messages = llmLoaded.length > 0 && llmLoaded.length >= llmLast.length ? llmLoaded : llmLast;
     const at = messages.reduce((found, message, index) => message.role === "user" && (typeof message.content === "string" ? message.content.includes(text) : message.content.some(part => part.type === "text" && part.text.includes(text))) ? index : found, -1);
     if (at < 0) return false;
     const next: Message = { role: "user", timestamp: Infinity, content: `${RUN_CONTEXT_HEADER}\n${JSON.stringify({ task: { runId: "next", goal: "" } })}` };
-    const archived = archivableRuns([...messages, next], messages.length).some(run => at > run.start && at < run.end);
+    const extended = [...messages, next];
+    const floor = messages.length;
+    const archived = archivableRuns(extended, floor, run => this.visibleRunSize(extended, run, floor) + PROJECTION_HEADROOM_CHARS, this.archivedThrough)
+      .some(run => at > run.start && at < run.end);
 
     return !archived && messages[at]!.timestamp > Math.max(this.userBefore, this.runPageUntil);
   }
@@ -584,27 +617,49 @@ export class ContextFit {
     return added;
   }
 
+  private visibleRunSize(messages: readonly Message[], run: PastRun, floor: number): number {
+    let total = 0;
+    for (let at = run.start; at < run.end; at += 1) {
+      const message = messages[at]!;
+      // WHY: pi-durable 每轮会在轮次内部注入约 40k 的 role="system" 消息（后续折叠为单份），不属于历史轮次正文，计入会与不含 system 的 showsInNextRun 失配并把所有轮次误判超限。
+      if (!isLlmTurnMessage(message)) continue;
+      total += sizeOf(this.shown(message, at, floor));
+    }
+    return total;
+  }
+
   private archiveAll(messages: readonly Message[], runs: readonly PastRun[]): readonly Message[] {
     this.archivedThrough = Math.max(this.archivedThrough, ...runs.map(run => messages[run.start]!.timestamp));
 
     return archivedView(messages, runs);
   }
 
-  // WHY: archiving a run rewrites the middle of the history, so everything after it is billed uncached again; do it when the cache is gone anyway or the saving is worth that price.
+  // WHY: archiving a run rewrites the middle of the history, so everything after it is billed uncached again; do it when the cache is gone anyway or completed runs exceed the active budget.
   private archive(messages: readonly Message[], model: Model<Api>, floor: number, now: number): readonly Message[] {
     const name = `${model.provider}/${model.id}`;
     const cold = name !== this.lastModel || now - this.lastSentAt > CACHE_LIFETIME_MS;
     this.lastModel = name;
     this.lastSentAt = now;
-    const runs = archivableRuns(messages, floor);
+    const completed = completedRuns(messages, floor);
+    const runs = archivableRuns(messages, floor, run => this.visibleRunSize(messages, run, floor), this.archivedThrough);
     const settled = runs.filter(run => messages[run.start]!.timestamp <= this.archivedThrough);
     if (settled.length === runs.length || cold || !harnessFlag("batchArchive")) return this.archiveAll(messages, runs);
     const view = archivedView(messages, settled);
-    const tokens = sizeOfAll(this.view(view, floor)) * this.tokensPerChar;
-    const saved = tokens - sizeOfAll(this.view(archivedView(messages, runs), floor)) * this.tokensPerChar;
-    const budget = Math.min(ARCHIVE_AT_TOKENS, (model.contextWindow || Infinity) / 2);
+    const currentView = this.view(view, floor);
+    let completedChars = 0;
+    for (const run of completed) {
+      for (let at = run.start; at < run.end; at += 1) {
+        const message = currentView[at]!;
+        if (!isLlmTurnMessage(message)) continue;
+        completedChars += sizeOf(message);
+      }
+    }
+    const savedChars = sizeOfAll(currentView) - sizeOfAll(this.view(archivedView(messages, runs), floor));
+    const windowBudgetChars = model.contextWindow ? (model.contextWindow / this.tokensPerChar) / 2 : Infinity;
+    const budgetChars = Math.min(COMPLETED_RUNS_ARCHIVE_AT_CHARS, windowBudgetChars);
+    const minSavedChars = Math.min(COMPLETED_RUNS_MIN_SAVED_CHARS, budgetChars / 2);
 
-    return tokens >= budget && saved >= ARCHIVE_MIN_TOKENS ? this.archiveAll(messages, runs) : view;
+    return completedChars >= budgetChars && savedChars >= minSavedChars ? this.archiveAll(messages, runs) : view;
   }
 
   fit(messages: readonly Message[], model: Model<Api>, floor: number, record?: (data: ContextFitRecord) => void, now = Date.now()): Message[] {
@@ -638,7 +693,7 @@ export class ContextFit {
     const before = this.sentChars;
     if (!before) return null;
     this.overflowedAt = Math.min(this.overflowedAt, before);
-    messages = this.archiveAll(messages, archivableRuns(messages, floor));
+    messages = this.archiveAll(messages, completedRuns(messages, floor));
     const results = this.shrink(messages, floor, this.overflowedAt);
     const view = this.view(messages, floor);
     const after = sizeOfAll(view);

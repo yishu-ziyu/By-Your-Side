@@ -1,10 +1,13 @@
 import { isRetryableAssistantError, type AssistantMessage } from "@earendil-works/pi-ai";
 import { isProviderBusyError, isQuotaError } from "./user-facing.js";
+import { isPermanentModelError, permanentModelErrorKind, type PermanentModelErrorKind } from "./permanent-model-error.js";
+
+export { isPermanentModelError, permanentModelErrorKind, type PermanentModelErrorKind };
 
 type Completion = { stopReason: string; errorMessage?: string };
 
 export function isTransientModelError(message: AssistantMessage): boolean {
-  if (isQuotaError(message.errorMessage)) return false;
+  if (isQuotaError(message.errorMessage) || isPermanentModelError(message.errorMessage)) return false;
 
   return isRetryableAssistantError(message) || (message.stopReason === "error" && (isProviderBusyError(message.errorMessage) || /failed to fetch|runaway tool call/i.test(message.errorMessage ?? "")));
 }

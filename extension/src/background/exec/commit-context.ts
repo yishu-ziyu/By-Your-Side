@@ -2,9 +2,24 @@ import type { CommitKind } from "../../shared/commit-label.js";
 import type { SendConfirmField, SendConfirmFields } from "../../../../shared/protocol.js";
 import type { readFieldInPage } from "../../shared/field-read-in-page.js";
 
+export interface WrittenFieldBaseline {
+  token: string;
+  kind: "text" | "select" | "check" | "radio";
+  sensitive: boolean;
+  after: { value?: string; indexes?: number[]; checked?: boolean; pick?: string };
+}
+
 export interface CommitContext { content: string; values: string; fields?: SendConfirmFields; rect: { left: number; top: number; width: number; height: number } }
 
-export function commitContextInPage(x: number, y: number, kind: CommitKind, sensitiveName: string, read: typeof readFieldInPage, secretFormat: string): CommitContext | null {
+export function commitContextInPage(
+  x: number,
+  y: number,
+  kind: CommitKind,
+  sensitiveName: string,
+  read: typeof readFieldInPage,
+  secretFormat: string,
+  written?: readonly WrittenFieldBaseline[],
+): CommitContext | null {
   let el = document.elementFromPoint(x, y);
 
   while (el?.shadowRoot) {
@@ -36,7 +51,16 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
   const shown: string[] = [], values: string[] = [];
   // WHY: one list over the protocol's limit would get the whole confirmation message rejected, leaving nothing to confirm with.
   const ITEMS_MAX = 60, CHOICES_MAX = 60, VALUE_MAX = 500;
+  const UNDO_ATTR = "data-sideagent-undo";
+  const baselines = new Map<string, WrittenFieldBaseline>();
+  if (Array.isArray(written)) for (const entry of written) if (entry?.token) baselines.set(entry.token, entry);
+  const digest = (text: string) => {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return `#${(h >>> 0).toString(36)}`;
+  };
   const items: SendConfirmField[] = [], empty: string[] = [], groups = new Map<unknown, SendConfirmField>();
+  const groupMembers = new Map<unknown, Array<{ el: HTMLInputElement; option: string }>>();
   // WHY: 上卡的字都从这里过：先遮再截断，否则被截短的密钥认不出来，开头会露出去。
   const cut = (text: string, max: number) => {
     const safe = text.replace(new RegExp(secretFormat, "g"), "••••");
@@ -84,11 +108,87 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
       const title = (box && groupName(box)) || (radio || shared ? cut(tidy(field.name), 80) : "") || option;
       group = radio ? { name: title, picked: null } : { name: title, checked: [], unchecked: [] };
       groups.set(key, group);
+      groupMembers.set(key, []);
       items.push(group);
     }
 
+    groupMembers.get(key)!.push({ el: field, option });
     if ("picked" in group) { if (field.checked) group.picked = option; }
     else if ("checked" in group) (field.checked ? group.checked : group.unchecked).push(option);
+  };
+
+  const diffScalar = (field: HTMLInputElement, value: string, hidden: boolean): { changedSinceTakeover: true; previousValue?: string } | null => {
+    if (!baselines.size) return null;
+    const token = field.getAttribute(UNDO_ATTR);
+    const base = token ? baselines.get(token) : undefined;
+    if (!base) return null;
+    const isSelect = field instanceof HTMLSelectElement || field.tagName === "SELECT";
+    if (base.kind === "select" && isSelect) {
+      const selectEl = field as unknown as HTMLSelectElement;
+      const options = selectEl.options ? [...selectEl.options] : [...field.querySelectorAll("option")];
+      const selected = new Set([...(selectEl.selectedOptions ?? [])]);
+      let liveIndexes = options.flatMap((opt, i) => ((opt as HTMLOptionElement).selected || selected.has(opt as HTMLOptionElement) ? [i] : []));
+      if (!liveIndexes.length && value) {
+        const hit = options.findIndex(opt => tidy((opt as HTMLOptionElement).text ?? opt.textContent) === value);
+        if (hit >= 0) liveIndexes = [hit];
+      }
+      const expected = base.after.indexes ?? [];
+      if (JSON.stringify(liveIndexes) === JSON.stringify(expected)) return null;
+      if (hidden || base.sensitive) return { changedSinceTakeover: true };
+      const prev = expected.map(i => tidy((options[i] as HTMLOptionElement | undefined)?.text ?? options[i]?.textContent)).filter(Boolean).join("、");
+      return { changedSinceTakeover: true, previousValue: cut(prev, VALUE_MAX) };
+    }
+    if (base.kind !== "text" || isSelect || field.type === "file" || field.isContentEditable) return null;
+    const raw = field.value ?? "";
+    if (hidden || base.sensitive) {
+      const liveHash = raw === "" ? "" : digest(raw);
+      return liveHash !== (base.after.value ?? "") ? { changedSinceTakeover: true } : null;
+    }
+    const expected = tidy(base.after.value);
+    if (value === expected) return null;
+    return { changedSinceTakeover: true, previousValue: cut(expected, VALUE_MAX) };
+  };
+
+  const applyChoiceDiffs = () => {
+    if (!baselines.size) return;
+    for (const [key, group] of groups) {
+      const members = groupMembers.get(key) ?? [];
+      if ("picked" in group) {
+        const base = members.map(m => { const t = m.el.getAttribute(UNDO_ATTR); return t ? baselines.get(t) : undefined; }).find(b => b?.kind === "radio");
+        if (!base) continue;
+        const expectedPick = base.after.pick ?? "";
+        const picked = members.find(m => m.el.checked);
+        const livePick = picked?.el.getAttribute(UNDO_ATTR) ?? "";
+        const changed = Boolean(picked) !== Boolean(expectedPick) || (Boolean(picked) && livePick !== expectedPick);
+        if (!changed) continue;
+        group.changedSinceTakeover = true;
+        if (base.sensitive) continue;
+        if (!expectedPick) group.previousValue = "";
+        else {
+          const prev = members.find(m => m.el.getAttribute(UNDO_ATTR) === expectedPick);
+          if (prev) group.previousValue = cut(prev.option, VALUE_MAX);
+        }
+      } else if ("checked" in group) {
+        const uncheckedByUser: string[] = [], checkedByUser: string[] = [];
+        for (const { el: boxEl, option } of members) {
+          const t = boxEl.getAttribute(UNDO_ATTR);
+          const base = t ? baselines.get(t) : undefined;
+          if (!base || base.kind !== "check" || boxEl.checked === Boolean(base.after.checked)) continue;
+          (base.after.checked ? uncheckedByUser : checkedByUser).push(option);
+        }
+        if (!uncheckedByUser.length && !checkedByUser.length) continue;
+        group.changedSinceTakeover = true;
+        const single = group.checked.length + group.unchecked.length === 1 && !group.moreChecked && !group.moreUnchecked && (group.checked[0] ?? group.unchecked[0]) === group.name;
+        if (single) {
+          group.previousValue = uncheckedByUser.length ? "已勾" : "未勾";
+        } else {
+          const parts: string[] = [];
+          if (uncheckedByUser.length) parts.push("原已勾：" + uncheckedByUser.join("、"));
+          if (checkedByUser.length) parts.push("原未勾：" + checkedByUser.join("、"));
+          group.previousValue = cut(parts.join("；"), VALUE_MAX);
+        }
+      }
+    }
   };
 
   for (const field of listed) {
@@ -101,8 +201,12 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
     const title = label || (picks ? "未命名的选项" : "未命名的栏");
 
     if (picks) addChoice(field, title);
-    else if (value) items.push({ name: title, value: hidden ? "••••" : cut(value, VALUE_MAX) });
-    else empty.push(title);
+    else {
+      const diff = diffScalar(field, value, hidden);
+      if (value) items.push({ name: title, value: hidden ? "••••" : cut(value, VALUE_MAX), ...(diff ?? {}) });
+      else if (diff) items.push({ name: title, value: "", ...diff });
+      else empty.push(title);
+    }
   }
 
   for (const group of groups.values()) {
@@ -113,8 +217,13 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
     if (moreUnchecked > 0) Object.assign(group, { unchecked: group.unchecked.slice(0, group.unchecked.length - moreUnchecked), moreUnchecked });
   }
 
+  applyChoiceDiffs();
+
   const omitted = Math.max(0, items.length - ITEMS_MAX) + Math.max(0, empty.length - ITEMS_MAX);
-  const fields = items.length || empty.length ? { items: items.slice(0, ITEMS_MAX), empty: empty.slice(0, ITEMS_MAX), ...(omitted ? { omitted } : {}) } : undefined;
+  const cappedItems = items.length <= ITEMS_MAX
+    ? items
+    : [...items.filter(item => item.changedSinceTakeover), ...items.filter(item => !item.changedSinceTakeover)].slice(0, ITEMS_MAX);
+  const fields = items.length || empty.length ? { items: cappedItems, empty: empty.slice(0, ITEMS_MAX), ...(omitted ? { omitted } : {}) } : undefined;
 
   return { content: shown.join("；").slice(0, 600), values: JSON.stringify(values), rect, ...(fields ? { fields } : {}) };
 }

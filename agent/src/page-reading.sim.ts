@@ -2,7 +2,7 @@ import test from 'node:test';
 import { assistantReply } from "../../scripts/acceptance/fixtures/agent-session.js";
 import assert from 'node:assert/strict';
 import type { Api, Context, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
-import { PAGE_READ_SCOPE_MAX_TOKENS, pageReading, pageReadScope } from './page-reading.js';
+import { isPageIndependentRequest, PAGE_READ_SCOPE_MAX_TOKENS, pageReading, pageReadScope } from './page-reading.js';
 import { SideCallError, type SideCallHost } from './side-judgment.js';
 
 const customModel: Model<Api> = {
@@ -80,4 +80,37 @@ test('pageReading 接受完整结构并拒绝总字数小于正文长度的损�
   assert.equal(pageReading({ text: 'hello', totalChars: 3, url: 'https://example.com' }), null);
   assert.equal(pageReading({ text: 'hello', totalChars: 5 }), null);
   assert.equal(pageReading(null), null);
+});
+
+test('isPageIndependentRequest 仅对无歧义纯算术单句短路，不误杀日期、百分比、普通提问或多轮补充', () => {
+  for (const math of ['37 * 48 = ?', ' 123 + 456 ', '(12.5 + 3.5) / 4 =', '2^10', '10 % 3', '100 - 37', '37×48', '99 ÷ 3 = ?']) {
+    assert.equal(isPageIndependentRequest([math]), true, math);
+  }
+  for (const nonMath of ['', '   ', '12345', '-5', '100%', '2026-01-01', '2026/05/01', '12:30', '总结这篇文章', '37 * 48 等于多少']) {
+    assert.equal(isPageIndependentRequest([nonMath]), false, nonMath);
+  }
+  assert.equal(isPageIndependentRequest(['先看第一段', '37 * 48 = ?']), false);
+});
+
+test('pageReadScope 透传取消信号并在系统提示词中明确独立计算与通用问答归为 none', async () => {
+  const controller = new AbortController();
+  let seenPrompt = '';
+  let seenSignal: AbortSignal | undefined;
+  const host: SideCallHost = {
+    models: {
+      completeSimple: async (_model, context, options) => {
+        seenPrompt = context.systemPrompt ?? '';
+        seenSignal = options?.signal;
+        controller.abort();
+        throw new Error('aborted');
+      },
+    },
+  };
+  await assert.rejects(
+    () => pageReadScope(host, customModel, ['解释 HTTP/3 的优势'], { signal: controller.signal }),
+    error => error instanceof SideCallError && error.reason === 'cancelled',
+  );
+  assert.equal(seenSignal?.aborted, true);
+  assert.match(seenPrompt, /pure math\/calculation/);
+  assert.match(seenPrompt, /general knowledge/);
 });

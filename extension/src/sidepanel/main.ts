@@ -57,6 +57,7 @@ import { mountErrorCards, type KeyTarget, type KeyTestResult } from "./error-car
 import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
 import { describeModelError, plainError } from "../../../shared/user-facing.js";
 import { INPROC_CONFIG_KEY, INPROC_FAST_CONFIG_KEY, INPROC_BACKUP_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_VOICE_MODEL_KEY } from "../inproc/shared.js";
+import { FAST_MODEL_ALERT_EVENT, FAST_MODEL_ALERT_QUERY, FAST_MODEL_ALERT_SEEN_KEY, fastModelAlertCopy, isFastModelAlert, type FastModelAlert } from "../shared/auxiliary-alert.js";
 import { CONNECTION_PREFIX, credentialFingerprint, modelConfig, withModelSettings } from "../shared/connections.js";
 import { mountModelMenu } from "./model-menu.js";
 import { chipLabel } from "./models.js";
@@ -855,7 +856,67 @@ function appendToDraft(text: string): void {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && changes[NUDGE_DRAFT_KEY]?.newValue) void takeNudgeDraft();
+  if (area === "local" && Object.keys(changes).some(key => key === INPROC_FAST_CONFIG_KEY || key.startsWith(INPROC_CREDENTIAL_PREFIX))) {
+    clearFastModelAlert(true);
+  }
 });
+
+let fastModelAlertEl: HTMLElement | null = null;
+let seenFastAlertSignature: string | null = null;
+const fastAlertReady = chrome.storage.session.get(FAST_MODEL_ALERT_SEEN_KEY)
+  .then(stored => {
+    const raw = stored[FAST_MODEL_ALERT_SEEN_KEY];
+    if (typeof raw === "string" && raw) seenFastAlertSignature = raw;
+  })
+  .catch(() => {});
+
+function clearFastModelAlert(resetSeen = false): void {
+  fastModelAlertEl?.remove();
+  fastModelAlertEl = null;
+  if (resetSeen) {
+    seenFastAlertSignature = null;
+    void chrome.storage.session.remove(FAST_MODEL_ALERT_SEEN_KEY).catch(() => {});
+  }
+}
+
+function presentFastModelAlert(alert: FastModelAlert | null): void {
+  if (!alert) {
+    clearFastModelAlert(true);
+    return;
+  }
+  if (seenFastAlertSignature === alert.signature) return;
+  seenFastAlertSignature = alert.signature;
+  void chrome.storage.session.set({ [FAST_MODEL_ALERT_SEEN_KEY]: alert.signature }).catch(() => {});
+  clearFastModelAlert(false);
+  const noticeEl = addMsg("msg notice has-action", "");
+  noticeEl.dataset.fastModelAlert = "1";
+  const label = document.createElement("span");
+  label.textContent = fastModelAlertCopy(alert);
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "notice-continue-btn";
+  btn.textContent = "打开设置";
+  btn.addEventListener("click", () => {
+    void chrome.runtime.openOptionsPage().catch(() => {});
+  });
+  noticeEl.append(label, btn);
+  fastModelAlertEl = noticeEl;
+}
+
+chrome.runtime.onMessage.addListener((raw: unknown, sender) => {
+  if (sender.id !== chrome.runtime.id || sender.tab || !raw || typeof raw !== "object") return;
+  const msg = raw as { type?: unknown; alert?: unknown };
+  if (msg.type !== FAST_MODEL_ALERT_EVENT) return;
+  const alert = msg.alert === null ? null : isFastModelAlert(msg.alert) ? msg.alert : undefined;
+  if (alert === undefined) return;
+  void fastAlertReady.then(() => presentFastModelAlert(alert));
+});
+
+void fastAlertReady.then(() => chrome.runtime.sendMessage({ type: FAST_MODEL_ALERT_QUERY })).then((reply: unknown) => {
+  if (reply && typeof reply === "object" && "alert" in reply && isFastModelAlert((reply as { alert?: unknown }).alert)) {
+    presentFastModelAlert((reply as { alert: FastModelAlert }).alert);
+  }
+}).catch(() => {});
 
 const proactiveCard = installProactiveCard({
   mount: node => { appendToMessages(node); scrollToEnd(); },
@@ -1045,6 +1106,7 @@ function conversationEmpty(): boolean {
     if (child.id === "resume-entry-root") return child.childElementCount > 0;
     // WHY: A settled passive memory notice ("好，记住了") in an otherwise empty New Chat must not hide the starter orb and drop the composer to the bottom.
     if (child.classList.contains("memory-ask") && (child as HTMLElement).dataset.state !== "open") return false;
+    if (child instanceof HTMLElement && child.dataset.fastModelAlert === "1") return false;
 
     return true;
   });

@@ -84,3 +84,82 @@ test("分段朗读不切进未闭合的 Markdown 链接", async () => {
   assert.ok(segment.consumed>0 && segment.text.length<200);
   assert.equal(speechPart("去看[链接！](https://example.org)。",true,false).text,"去看链接！。");
 });
+
+test("划词阅读细分 failureStage（未连接/初始化/鉴权拒绝/流中断）与划词翻译 reading_display 回执", async (t) => {
+  const { ReadingProviderError, ReadingRequests, ReadingSetupError } = await import("../../../agent/src/reading.js");
+  const transcript = {
+    threadId: "t-stage",
+    source: { text: "hello", surrounding: "hello world", truncated: false, tabId: 1, title: "P", url: "https://example.com" },
+    turns: [{ question: "翻译", answer: "", state: "pending" as const }],
+  };
+  const requests = new ReadingRequests();
+  const emitted: Array<{ state: string; failureStage?: string }> = [];
+
+  await requests.run("r-setup", transcript, async () => { throw new ReadingSetupError("model"); }, (e) => emitted.push(e));
+  assert.equal(emitted.at(-1)?.failureStage, "setup");
+
+  await requests.run("r-auth", transcript, async () => { throw new ReadingProviderError("401 Unauthorized", "inception/mercury-3"); }, (e) => emitted.push(e));
+  assert.equal(emitted.at(-1)?.failureStage, "auth");
+
+  await requests.run("r-stream", transcript, async (_t, _sig, onText) => {
+    onText("半句译文");
+    throw new ReadingProviderError("503 Service Unavailable", "kimi-coding/kimi-for-coding");
+  }, (e) => emitted.push(e));
+  assert.equal(emitted.at(-1)?.failureStage, "stream_interrupted");
+
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "chrome", previous); else Reflect.deleteProperty(globalThis, "chrome"); });
+
+  let receive!: (raw: object, sender: object, respond: (data: { ok: boolean; record?: { threadId: string; requestId?: string; turns: Array<{ failureStage?: string }> } }) => void) => void;
+  const noop = { addListener() {} };
+  let connected = false;
+  const tabMessages: unknown[] = [];
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      runtime: { id: "ext-sim", onMessage: { addListener(fn: typeof receive) { receive = fn; } } },
+      tabs: { onRemoved: noop, onUpdated: noop, sendMessage: async (_id: number, msg: unknown) => { tabMessages.push(msg); } },
+      storage: { session: { get: async () => ({}), set: async () => {} } },
+      sidePanel: { open: async () => {} },
+    },
+  });
+
+  const reading = installReading({
+    ready: async () => connected,
+    selected: () => "cur",
+    send: () => connected,
+    async act() { return false; },
+    async import() {},
+    select() {},
+    stopTask() {},
+    voice: { prepare() {}, hush() {}, speak() { return null; } },
+  });
+  const send = (raw: object) => new Promise<{ ok: boolean; record?: { threadId: string; requestId?: string; turns: Array<{ failureStage?: string }> } }>(
+    (done) => receive(raw, { tab: { id: 12 }, frameId: 0, url: "https://example.com/", documentId: "doc-1" }, done),
+  );
+
+  const opened = await send({ type: "reading_open", source: { text: "Hello world", surrounding: "", truncated: false } });
+  const threadId = opened.record!.threadId;
+
+  const failedOff = await send({ type: "reading_send", threadId, question: "翻译", depth: "fast" });
+  assert.equal(failedOff.record?.turns.at(-1)?.failureStage, "disconnected");
+
+  connected = true;
+  const live = await send({ type: "reading_send", threadId, question: "翻译", depth: "fast", retry: true });
+  const requestId = live.record!.requestId!;
+  reading.receive({ type: "reading_event", threadId, requestId, state: "streaming", text: "你好" });
+  await new Promise((r) => setImmediate(r));
+  reading.disconnected();
+  await new Promise((r) => setImmediate(r));
+  const afterDrop = await send({ type: "reading_get", threadId });
+  assert.equal(afterDrop.record?.turns.at(-1)?.failureStage, "stream_interrupted");
+
+  const doneReq = await send({ type: "reading_send", threadId, question: "翻译", depth: "fast", retry: true });
+  const doneRequestId = doneReq.record!.requestId!;
+  reading.receive({ type: "reading_event", threadId, requestId: doneRequestId, state: "done", text: "你好世界" });
+  await new Promise((r) => setImmediate(r));
+  const receipt = await send({ type: "reading_rendered", threadId, requestId: doneRequestId, surface: "translation", text: "你好世界" });
+  assert.equal(receipt.ok, true);
+  t.mock.timers.tick(200);
+});

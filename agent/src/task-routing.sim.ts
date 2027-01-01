@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TaskRecord } from '../../shared/task-record.js';
+import { planInput } from './input-plan.js';
 import { fastRouteTaskInput, firstRouting, parseTaskRouting, taskInputClauses, type TaskRoutingStep } from './task-routing.js';
 
-const task = (id: string, state = 'running') => ({ id, state, goal: id, revision: 0 }) as unknown as TaskRecord;
+const task = (id: string, state: TaskRecord['state'] = 'running'): TaskRecord => ({
+  id,
+  originConversationId: 'conv-1',
+  executionConversationId: 'conv-1',
+  runId: 'run-1',
+  state,
+  goal: id,
+  revision: 0,
+  controlVersion: 0,
+  updatedAt: 1,
+});
 const tasks = [task('t1'), task('t2'), task('t3')];
 const route = (steps: object[], text: string) => parseTaskRouting(JSON.stringify({ steps }), tasks, text).map(({ action, taskId, text: part }) => [action, taskId, part]);
 
@@ -76,4 +87,101 @@ test('the fast model decides about known tasks at once; everything else is left 
   assert.equal((await firstRouting(Promise.resolve(steps('start', null)), Promise.resolve(steps('steer', 't1'))))[0]!.action, 'steer');
   assert.equal((await firstRouting(failed(), Promise.resolve(steps('chat', null))))[0]!.action, 'chat');
   await assert.rejects(firstRouting(Promise.resolve(steps('start', null)), failed()), /offline/);
+});
+
+test('fastRouteTaskInput immediately aborts a single live task on unambiguous stop commands', () => {
+  const soloRunning = [task('t1', 'running')];
+  const withHistory = [task('old', 'completed'), task('t1', 'running'), task('gone', 'cancelled')];
+
+  for (const text of ['停', '停吧！', '停止', '停止当前任务', '停掉', '停下', '中止', '取消任务', '别做了', '不要做了', '算了', 'stop', 'Stop it!', 'abort', 'please cancel the task.']) {
+    assert.deepEqual(fastRouteTaskInput(text, soloRunning), [{ action: 'abort', taskId: 't1', text }], text);
+    assert.deepEqual(fastRouteTaskInput(text, withHistory), [{ action: 'abort', taskId: 't1', text }], text);
+  }
+
+  for (const state of ['paused', 'interrupted', 'queued'] as const) {
+    assert.deepEqual(fastRouteTaskInput('取消', [task('t1', state)]), [{ action: 'abort', taskId: 't1', text: '取消' }]);
+  }
+
+  const plan = planInput(
+    { requestId: 'r1', conversationId: 'conv-1', source: 'text', action: 'steer', expectedRunId: 'run-1', text: '停' },
+    fastRouteTaskInput('停', soloRunning)!,
+    soloRunning,
+  );
+  assert.equal(plan.parts[0]!.action, 'abort');
+  assert.deepEqual(plan.parts[0]!.spans, [[0, 1]]);
+});
+
+test('fastRouteTaskInput immediately steers a single actively running task on explicit corrections', () => {
+  const soloRunning = [task('t1', 'running')];
+  const withHistory = [task('old', 'completed'), task('t1', 'running')];
+
+  for (const text of [
+    '改一下：只列出英文名称。',
+    '只看免费的',
+    '换成英文',
+    '用中文回答',
+    '再加一列价格',
+    '不要表格，用列表',
+    '日期改成 5 月 1 日',
+    '把第一项去掉',
+    '精简一点，200字以内',
+    '详细一点',
+    '按价格从低到高排',
+    'only free plans',
+    'make it shorter',
+    'change date to May 1',
+    'use bullet points',
+    'in English',
+    'no tables',
+  ]) {
+    assert.deepEqual(fastRouteTaskInput(text, soloRunning), [{ action: 'steer', taskId: 't1', text }], text);
+    assert.deepEqual(fastRouteTaskInput(text, withHistory), [{ action: 'steer', taskId: 't1', text }], text);
+  }
+});
+
+test('fastRouteTaskInput defers ambiguous, multi-task, quoted, interrogative, paused or new-goal inputs to the model', () => {
+  const soloRunning = [task('t1', 'running')];
+  const twoLive = [task('t1', 'running'), task('t2', 'paused')];
+
+  for (const text of [
+    '不要停',
+    '别停',
+    '别取消',
+    "don't stop",
+    '停了吗？',
+    '停了吗',
+    '停一下',
+    'wait',
+    '继续',
+    '如果不行就停',
+    '停掉，帮我查天气',
+    '总结那件停掉',
+    '比较时只看免费方案，总结那件停掉',
+    '不用查了',
+    '不用了',
+    '不要了',
+    '不要了，我自己来',
+    '不要',
+    '不是',
+    '帮我查一下北京天气',
+    '打开知乎',
+    '谢谢',
+    '好的',
+    '顺便帮我写个邮件',
+    '只看免费的，帮我查一下天气',
+    '刚才那个总结改成英文',
+    '"stop" 是什么意思',
+    '什么是递归？',
+    'https://example.com',
+    'no thanks',
+  ]) {
+    assert.equal(fastRouteTaskInput(text, soloRunning), null, `should defer: ${text}`);
+  }
+
+  assert.equal(fastRouteTaskInput('只看免费的', soloRunning, true), null, 'quoted attachment stays on model');
+  assert.equal(fastRouteTaskInput('停', twoLive), null, 'multi-task stop stays on model');
+  assert.equal(fastRouteTaskInput('只看免费的', twoLive), null, 'multi-task steer stays on model');
+  assert.equal(fastRouteTaskInput('只看免费的', [task('t1', 'paused')]), null, 'paused task steer stays on model');
+  assert.equal(fastRouteTaskInput('只看免费的', [task('t1', 'waiting')]), null, 'waiting task steer stays on model');
+  assert.equal(fastRouteTaskInput('停', [task('t1', 'completed')]), null, 'no live task');
 });

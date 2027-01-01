@@ -4,7 +4,7 @@ import { stateIs } from '../../../shared/task-state.js';
 import { answerMarkdown } from '../../../shared/answer-cards.js';
 import type { PageContext } from '../../../shared/protocol.js';
 import type { TaskView } from '../../../shared/task-view.js';
-import { isReadingTranslation, isReadingTranscript, isReadingTurnSource, READING_ANSWER_LIMIT, READING_KIND_SELECTION_LIMIT, READING_ROUTE_SELECTION_LIMIT, READING_TURN_LIMIT, type ReadingEvent, type ReadingKind, type ReadingKindResult, type ReadingRoute, type ReadingRouteResult, type ReadingSource } from '../../../shared/reading.js';
+import { isReadingTranslation, isReadingTranscript, isReadingTurnSource, READING_ANSWER_LIMIT, READING_KIND_SELECTION_LIMIT, READING_ROUTE_SELECTION_LIMIT, READING_TURN_LIMIT, type ReadingEvent, type ReadingFailureStage, type ReadingKind, type ReadingKindResult, type ReadingRoute, type ReadingRouteResult, type ReadingSource } from '../../../shared/reading.js';
 import type { ClientMessage, ServerMessage } from '../../../shared/protocol.js';
 import { readingBusy, type ReadingRecord } from '../shared/reading-state.js';
 import type { PttVoice } from './ptt-capsule.js';
@@ -96,7 +96,12 @@ export function installReading(deps: Dependencies) {
     const key = JSON.stringify(turn);
     if (diagnostic.terminal === key) return;
     diagnostic.terminal = key;
-    diagnostic.trace.record('reading_result', { requestId: record.requestId, threadId: record.threadId, turn });
+    diagnostic.trace.record('reading_result', {
+      requestId: record.requestId,
+      threadId: record.threadId,
+      ...(turn.failureStage ? { failureStage: turn.failureStage } : {}),
+      turn,
+    });
   };
   const opening = new Map<number, { requestId?: string }>();
   const finishOpening = (record: ReadingRecord) => {
@@ -187,19 +192,22 @@ export function installReading(deps: Dependencies) {
 
   const apply = (record: ReadingRecord, event: ReadingEvent) => {
     if (event.act) return handToAgent(record);
-    Object.assign(record.turns.at(-1)!, {state: event.state, answer: event.text, error: event.error});
+    const failureStage: ReadingFailureStage | undefined = event.state === 'error'
+      ? (event.failureStage ?? (event.text.trim() ? 'stream_interrupted' : 'provider'))
+      : undefined;
+    Object.assign(record.turns.at(-1)!, {state: event.state, answer: event.text, error: event.error, failureStage});
     publish(record);
     say(record);
   };
 
   const agentTurn = (record: ReadingRecord) => readingBusy(record) && record.turns.at(-1)?.agent ? record.turns.at(-1) : undefined;
 
-  const failAgent = (record: ReadingRecord, error: string) => {
+  const failAgent = (record: ReadingRecord, error: string, failureStage: ReadingFailureStage = 'provider') => {
     const turn = agentTurn(record);
 
     if (!turn) return;
     if (record.agentConversationId) removeRun(record.agentConversationId);
-    Object.assign(turn, {state: 'error', error, step: undefined});
+    Object.assign(turn, {state: 'error', error, failureStage, step: undefined});
     publish(record);
   };
 
@@ -225,18 +233,18 @@ export function installReading(deps: Dependencies) {
     runs.set(conversationId, {threadId: record.threadId, sawRun: false, deliveries: [], text: ''});
     const context: PageContext = {tabId: record.source.tabId, title: record.source.title, url: record.source.url, selection: {text: source.text.slice(0, 2000)}};
 
-    if (!await deps.act(conversationId, turn.question, context)) failAgent(record, '未连接到助手。内容已保留，连接恢复后可重试。');
+    if (!await deps.act(conversationId, turn.question, context)) failAgent(record, '未连接到助手。内容已保留，连接恢复后可重试。', 'disconnected');
   };
 
   const handToAgent = (record: ReadingRecord) => {
     hush(record.threadId);
-    Object.assign(record.turns.at(-1)!, {agent: true, state: 'streaming', answer: '', error: undefined, step: '交给助手'});
+    Object.assign(record.turns.at(-1)!, {agent: true, state: 'streaming', answer: '', error: undefined, failureStage: undefined, step: '交给助手'});
     publish(record);
 
-    if (record.agentConversationId) return void dispatchAgent(record).catch(() => failAgent(record, '没能交给助手。再试一次。'));
+    if (record.agentConversationId) return void dispatchAgent(record).catch(() => failAgent(record, '没能交给助手。再试一次。', 'setup'));
     record.agentRequestId ??= crypto.randomUUID();
 
-    if (!deps.send({type: 'conversation_create', requestId: record.agentRequestId, title: `阅读 · ${record.source.text.slice(0, 28)}`})) failAgent(record, '未连接到助手。内容已保留，连接恢复后可重试。');
+    if (!deps.send({type: 'conversation_create', requestId: record.agentRequestId, title: `阅读 · ${record.source.text.slice(0, 28)}`})) failAgent(record, '未连接到助手。内容已保留，连接恢复后可重试。', 'disconnected');
   };
 
   const finishAgent = (record: ReadingRecord, view: TaskView) => {
@@ -249,7 +257,7 @@ export function installReading(deps: Dependencies) {
     if (!turn.answer.trim() && run?.text.trim()) turn.answer = answerMarkdown(run.text).slice(0, READING_ANSWER_LIMIT);
 
     if (view.state === 'cancelled') turn.state = 'stopped';
-    else if (view.state === 'failed' || !turn.answer.trim()) Object.assign(turn, {state: 'error', error: '助手没做完。点「继续聊天」在侧栏看过程。'});
+    else if (view.state === 'failed' || !turn.answer.trim()) Object.assign(turn, {state: 'error', error: '助手没做完。点「继续聊天」在侧栏看过程。', failureStage: turn.answer.trim() ? 'stream_interrupted' : 'provider'});
     else turn.state = 'done';
     publish(record);
   };
@@ -329,7 +337,10 @@ export function installReading(deps: Dependencies) {
 
       if (!isReadingTranscript(record) || typeof record.documentKey !== 'string') continue;
 
-      if (readingBusy(record)) Object.assign(record.turns.at(-1)!, {state: 'error', error: '连接已恢复，上次回答未完成，可以重试。'});
+      if (readingBusy(record)) {
+        const last = record.turns.at(-1)!;
+        Object.assign(last, {state: 'error', error: '连接已恢复，上次回答未完成，可以重试。', failureStage: last.answer.trim() ? 'stream_interrupted' : 'disconnected'});
+      }
       records.set(record.threadId, record);
     }
   });
@@ -413,7 +424,7 @@ export function installReading(deps: Dependencies) {
     if (records.get(record.threadId) !== record || record.requestId !== issued || !readingBusy(record)) return {ok: true, record};
     if (!adopted && (!connected || !deps.send({type: 'reading_request', requestId: record.requestId, transcript: record, conversationId: record.modelConversationId}))) {
       hush(record.threadId);
-      Object.assign(turn, {state: 'error', answer: retry && last ? last.answer : '', error: '未连接到助手。内容已保留，连接恢复后可重试。'});
+      Object.assign(turn, {state: 'error', answer: retry && last ? last.answer : '', error: '未连接到助手。内容已保留，连接恢复后可重试。', failureStage: 'disconnected' as const});
     }
 
     publish(record);
@@ -496,7 +507,13 @@ export function installReading(deps: Dependencies) {
         if (diagnostic && diagnostic.requestId === raw.requestId && !diagnostic.displayed && !readingBusy(record)
           && typeof raw.text === 'string' && raw.text.length <= READING_ANSWER_LIMIT * 2) {
           diagnostic.displayed = true;
-          diagnostic.trace.record('reading_display', { requestId: raw.requestId, threadId: record.threadId, text: raw.text });
+          const surface = raw.surface === 'card' || raw.surface === 'note' || raw.surface === 'translation' ? raw.surface : undefined;
+          diagnostic.trace.record('reading_display', {
+            requestId: raw.requestId,
+            threadId: record.threadId,
+            ...(surface ? { surface } : {}),
+            text: raw.text,
+          });
           await diagnostic.trace.flush();
         }
         return {ok: true};
@@ -583,7 +600,7 @@ export function installReading(deps: Dependencies) {
         const record = records.get(event.threadId);
 
         if (record && record.agentRequestId === event.requestId && event.state === 'error') {
-          record.agentRequestId = undefined; failAgent(record, event.error ?? '没能交给助手。再试一次。');
+          record.agentRequestId = undefined; failAgent(record, event.error ?? '没能交给助手。再试一次。', event.failureStage ?? 'setup');
 
  return;
         }
@@ -645,7 +662,18 @@ export function installReading(deps: Dependencies) {
       cancelPrefetch();
       opening.clear();
       for (const id of runs.keys()) removeRun(id);
-      void ready.then(() => { for (const r of records.values()) if (readingBusy(r)) { Object.assign(r.turns.at(-1)!, {state: 'error', error: '连接中断，已保留回答。恢复连接后可以重试。'}); publish(r); } });
+      void ready.then(() => {
+        for (const r of records.values()) {
+          if (!readingBusy(r)) continue;
+          const last = r.turns.at(-1)!;
+          Object.assign(last, {
+            state: 'error',
+            error: '连接中断，已保留回答。恢复连接后可以重试。',
+            failureStage: last.answer.trim() ? 'stream_interrupted' : 'disconnected',
+          });
+          publish(r);
+        }
+      });
     },
     created(message: Extract<ServerMessage, {type: 'conversation_created'}>) {
       void ready.then(async () => {
@@ -655,7 +683,7 @@ export function installReading(deps: Dependencies) {
           asking.agentRequestId = undefined;
           asking.agentConversationId = message.conversation.id;
           persist();
-          await dispatchAgent(asking).catch(() => failAgent(asking, '没能交给助手。再试一次。'));
+          await dispatchAgent(asking).catch(() => failAgent(asking, '没能交给助手。再试一次。', 'setup'));
 
           return;
         }

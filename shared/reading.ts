@@ -24,11 +24,16 @@ export interface ReadingSource {
   url: string;
 }
 
+export const READING_FAILURE_STAGES = ['disconnected', 'setup', 'auth', 'stream_interrupted', 'timeout', 'provider'] as const;
+
+export type ReadingFailureStage = typeof READING_FAILURE_STAGES[number];
+
 export interface ReadingTurn {
   question: string;
   answer: string;
   state: 'pending' | 'streaming' | 'done' | 'stopped' | 'error';
   error?: string;
+  failureStage?: ReadingFailureStage;
   spoken?: boolean;
   source?: ReadingTurnSource;
   agent?: true;
@@ -78,6 +83,7 @@ export interface ReadingKindResult { type: 'reading_kind_result'; requestId: str
 export interface ReadingEvent {
   type: 'reading_event'; requestId: string; threadId: string;
   state: ReadingTurn['state']; text: string; error?: string;
+  failureStage?: ReadingFailureStage;
   act?: true;
 }
 
@@ -105,7 +111,9 @@ export function isReadingTranscript(v: unknown): v is ReadingTranscript {
     && Array.isArray(t.turns) && t.turns.length <= READING_TURN_LIMIT
     && t.turns.every(turn => turn && string(turn.question, 2000) && !!turn.question.trim()
       && string(turn.answer, READING_ANSWER_LIMIT) && states.includes(turn.state)
-      && (turn.error === undefined || string(turn.error, 500)) && (turn.spoken === undefined || typeof turn.spoken === 'boolean')
+      && (turn.error === undefined || string(turn.error, 500))
+      && (turn.failureStage === undefined || READING_FAILURE_STAGES.includes(turn.failureStage))
+      && (turn.spoken === undefined || typeof turn.spoken === 'boolean')
       && (turn.source === undefined || isReadingTurnSource(turn.source))
       && (turn.agent === undefined || turn.agent === true) && (turn.step === undefined || string(turn.step, 200)))
     && JSON.stringify(t).length <= 64000;
@@ -136,7 +144,10 @@ export function isReadingKindResult(v: ReadingKindResult): boolean {
 
 export function isReadingEvent(v: ReadingEvent): boolean {
   return id(v.requestId) && id(v.threadId) && states.includes(v.state)
-    && string(v.text, READING_ANSWER_LIMIT) && (v.error === undefined || string(v.error, 500)) && (v.act === undefined || v.act === true);
+    && string(v.text, READING_ANSWER_LIMIT)
+    && (v.error === undefined || string(v.error, 500))
+    && (v.failureStage === undefined || READING_FAILURE_STAGES.includes(v.failureStage))
+    && (v.act === undefined || v.act === true);
 }
 
 export function readingContext(transcript: ReadingTranscript, preserveHistory = false): string {

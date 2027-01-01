@@ -8,6 +8,7 @@ import { readCurrentDocument } from "./exec/page-readiness.js";
 import { parseExecutionKey } from "./tab-bindings.js";
 import { redactCredentialText } from "../../../shared/untrusted.js";
 import type { WrittenField } from "../../../shared/protocol.js";
+import type { WrittenFieldBaseline } from "./exec/commit-context.js";
 
 type UndoKind = "text" | "select" | "check" | "radio" | "rich" | "other";
 
@@ -428,6 +429,25 @@ function stateBeforeOverwriting(sessionKey: string, conversationId: string, key:
   if (told.to.has(sessionKey)) return;
   told.to.add(sessionKey);
   throw new FieldDiffersError(entry.name, holdsNow(entry, live, shown));
+}
+
+export function hasWrittenHistoryForTab(conversationId: string, tabId: number): boolean {
+  for (const item of writeHistory.get(conversationId)?.values() ?? []) {
+    if (item.tabId === tabId) return true;
+  }
+
+  return false;
+}
+
+export function writtenFieldBaselines(conversationId: string, tabId: number, documentId: string): WrittenFieldBaseline[] {
+  const out: WrittenFieldBaseline[] = [];
+
+  for (const item of writeHistory.get(conversationId)?.values() ?? []) {
+    if (item.tabId !== tabId || item.documentId !== documentId) continue;
+    out.push({ token: item.token, kind: item.kind, sensitive: item.sensitive, after: { ...item.after } });
+  }
+
+  return out.slice(-FACTS_MAX);
 }
 
 export async function writtenFields(conversationId: string): Promise<WrittenField[]> {

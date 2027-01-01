@@ -46,7 +46,7 @@ import { dispatchMouse, outsideZoomedView, readPointerView, type PointerView } f
 import { grade, replaceInField, submitProbeInPage, typeIntoField, written, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
-import { beforeWrite, FieldDiffersError } from "../fill-undo.js";
+import { beforeWrite, FieldDiffersError, hasWrittenHistoryForTab, writtenFieldBaselines } from "../fill-undo.js";
 import { hiddenFieldHint } from "./hidden-field-hint.js";
 import { UNSAVED_FIELDS_ALERT, type EffectReport, type PageAppeared } from "../../../../shared/effect.js";
 import {
@@ -223,9 +223,18 @@ async function commitAt(tabId: number, x: number, y: number, buttons: readonly s
   return hit && { ...hit, dialog: place?.dialog === true };
 }
 
-export async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind): Promise<SendDetails> {
+export async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind, sessionId?: string): Promise<SendDetails> {
   try {
-    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${readFieldInPage.toString()}, ${JSON.stringify(SECRET_VALUE_FORMAT.source)})`;
+    let baselinesJson = "undefined";
+    if (sessionId && kind !== "delete") {
+      const { conversationId } = parseExecutionKey(sessionId);
+      if (hasWrittenHistoryForTab(conversationId, tabId)) {
+        const doc = await readCurrentDocument(tabId).catch(() => null);
+        const baselines = doc ? writtenFieldBaselines(conversationId, tabId, doc.documentId) : [];
+        if (baselines.length) baselinesJson = JSON.stringify(baselines);
+      }
+    }
+    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${readFieldInPage.toString()}, ${JSON.stringify(SECRET_VALUE_FORMAT.source)}, ${baselinesJson})`;
     const [read, target] = await Promise.all([
       withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: ReturnType<typeof commitContextInPage> } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })),
       sendTargetIdentity(tabId, x, y),
@@ -1612,7 +1621,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       if (target && asking) [x, y] = (await resolvePointerTarget(tabId, params, beforeDispatch)).point;
       if (pressed === null || await sendTargetIdentity(tabId, x, y) !== pressed) return { binding: "unavailable", route: "click", kind: commit.kind };
 
-      return readCommitDetails(tabId, x, y, commit.kind);
+      return readCommitDetails(tabId, x, y, commit.kind, sessionId);
     }).finally(() => { asking = false; });
     if (agreed && commit.kind === "delete" && !commit.dialog) {
       const frame = await deleteDialogSnapshot(tabId);
