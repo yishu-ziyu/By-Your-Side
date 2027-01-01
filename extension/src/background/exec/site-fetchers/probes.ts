@@ -719,7 +719,152 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
       return tweets;
     }
 
-    const tweets = readPosts(scope);
+    // WHY: X's newer /i/history bookmarks and likes layout uses plain semantic <article> nodes without data-testid="tweet".
+    function readHistoryArticles(scope: Element): XThreadProbe["tweets"] {
+      const tweets: XThreadProbe["tweets"] = [];
+      const seen = new Set<string>();
+      const statusLinkRe = /^\/([A-Za-z0-9_]{1,30})\/status\/(\d+)(?:\/|$)/;
+      const limit = index ? (focal ? 2501 : 241) : MAX_TWEET_CHARS;
+
+      const formatStamp = (raw: string | undefined): string | undefined => {
+        if (!raw) return undefined;
+        if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(raw)) {
+          return raw.slice(0, 10) + " " + raw.slice(11, 19) + " UTC";
+        }
+        return raw.length <= 32 ? raw : undefined;
+      };
+
+      const metaOf = (el: Element, excluded: Element | null) => {
+        let handle: string | undefined;
+        let statusId: string | undefined;
+        let timestamp: string | undefined;
+        for (const a of el.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]')) {
+          if (excluded?.contains(a)) continue;
+          const m = statusLinkRe.exec(a.getAttribute("href") ?? "");
+          if (!m) continue;
+          if (!statusId) { handle = `@${m[1]!}`; statusId = m[2]!; }
+          if (m[2] === statusId && !timestamp) {
+            const timeEl = a.querySelector("time");
+            const rawStamp = timeEl?.getAttribute("datetime") ?? collapseSpaces(timeEl?.textContent ?? a.textContent ?? "");
+            timestamp = formatStamp(rawStamp || undefined);
+          }
+        }
+        if (!handle) {
+          for (const a of el.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+            if (excluded?.contains(a)) continue;
+            const m = /^\/([A-Za-z0-9_]{1,30})\/?$/.exec(a.getAttribute("href") ?? "");
+            if (m) { handle = `@${m[1]!}`; break; }
+          }
+        }
+        let authorName: string | undefined;
+        if (handle) {
+          const profilePath = `/${handle.slice(1).toLowerCase()}`;
+          for (const a of el.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+            if (excluded?.contains(a)) continue;
+            if ((a.getAttribute("href") ?? "").toLowerCase() !== profilePath) continue;
+            const label = collapseSpaces(a.textContent ?? "");
+            if (label && !label.startsWith("@")) { authorName = label.slice(0, 120); break; }
+          }
+        }
+        return { handle, statusId, timestamp, authorName };
+      };
+
+      const bodyTextOf = (el: Element, excluded: Element | null, meta: { authorName?: string; handle?: string; timestamp?: string }, maxChars: number) => {
+        const clone = el.cloneNode(true) as Element;
+        if (excluded) {
+          for (const nested of clone.querySelectorAll("article")) nested.remove();
+        }
+        for (const junk of clone.querySelectorAll("script, style, noscript, svg, nav, button")) junk.remove();
+        const parts: string[] = [];
+        const walkLines = (node: Node, depth: number) => {
+          if (depth > 24) return;
+          if (node.nodeType === Node.TEXT_NODE) {
+            const val = node.textContent ?? "";
+            if (val) parts.push(val);
+            return;
+          }
+          if (node.nodeType !== Node.ELEMENT_NODE) return;
+          const elem = node as Element;
+          const block = /^(?:DIV|P|BR|LI|SECTION|HEADER|FOOTER|BLOCKQUOTE|H[1-6])$/.test(elem.tagName);
+          if (block) parts.push("\n");
+          for (const child of elem.childNodes) walkLines(child, depth + 1);
+          if (block) parts.push("\n");
+        };
+        walkLines(clone, 0);
+        let raw = collapseSpaces(parts.join(""));
+        const stripHeader = () => {
+          for (const prefix of [meta.authorName, meta.handle, "·", meta.timestamp, "Show original", "Rate this translation:"]) {
+            if (prefix && raw.startsWith(prefix)) { raw = raw.slice(prefix.length).trim(); return true; }
+          }
+          const trans = /^Translated from [A-Za-z ]+\n?/.exec(raw);
+          if (trans) { raw = raw.slice(trans[0].length).trim(); return true; }
+          return false;
+        };
+        for (let guard = 0; guard < 12 && stripHeader(); guard += 1) continue;
+        return { text: raw.slice(0, maxChars), clipped: raw.length > maxChars };
+      };
+
+      for (const outer of scope.querySelectorAll("article")) {
+        if (tweets.length >= MAX_TWEETS) break;
+        if (isNoise(outer) || outer.parentElement?.closest("article") || outer.closest('[data-testid="placementTracking"]') || outer.querySelector('[data-testid="promotedIndicator"]')) continue;
+
+        const firstInner = outer.querySelector("article");
+        const outerMeta = metaOf(outer, firstInner);
+        const outerOwnBody = firstInner ? bodyTextOf(outer, firstInner, outerMeta, 80).text : "";
+        const innerIsQuote = !!firstInner && !!outerMeta.statusId && outerOwnBody.length > 0;
+
+        const mainRoot = innerIsQuote ? outer : (firstInner ?? outer);
+        const quoteRoot = innerIsQuote ? firstInner : mainRoot.querySelector("article");
+        const directMeta = metaOf(mainRoot, quoteRoot);
+        const mainMeta = {
+          handle: directMeta.handle ?? outerMeta.handle,
+          statusId: directMeta.statusId ?? outerMeta.statusId,
+          timestamp: directMeta.timestamp ?? outerMeta.timestamp,
+          authorName: directMeta.authorName ?? outerMeta.authorName,
+        };
+        if (!mainMeta.statusId || !mainMeta.handle || seen.has(mainMeta.statusId)) continue;
+        if (focal && mainMeta.statusId !== focal) continue;
+        seen.add(mainMeta.statusId);
+
+        const { text, clipped } = bodyTextOf(mainRoot, quoteRoot, mainMeta, limit);
+        let quoted: PostContent | undefined;
+        if (quoteRoot && (!index || focal)) {
+          const qMeta = metaOf(quoteRoot, null);
+          const qBody = bodyTextOf(quoteRoot, null, qMeta, index ? 851 : MAX_TWEET_CHARS);
+          if (qBody.text) {
+            quoted = {
+              ...(qMeta.authorName ? { authorName: qMeta.authorName } : {}),
+              ...(qMeta.handle ? { authorHandle: qMeta.handle } : {}),
+              ...(qMeta.statusId ? { statusId: qMeta.statusId } : {}),
+              ...(qMeta.timestamp ? { timestamp: qMeta.timestamp } : {}),
+              permalink: permalink(qMeta.handle, qMeta.statusId),
+              ...media(quoteRoot, null, qMeta.statusId),
+              ...(qBody.clipped ? { needsExpansion: true } : {}),
+              text: qBody.text,
+            };
+          }
+        }
+
+        const assets = media(outer, quoteRoot, mainMeta.statusId);
+        if (!text && !quoted && !assets.photos.length && !assets.videos) continue;
+        tweets.push({
+          statusId: mainMeta.statusId,
+          ...(mainMeta.authorName ? { authorName: mainMeta.authorName } : {}),
+          authorHandle: mainMeta.handle,
+          ...(mainMeta.timestamp ? { timestamp: mainMeta.timestamp } : {}),
+          text,
+          ...assets,
+          ...(clipped ? { needsExpansion: true } : {}),
+          permalink: permalink(mainMeta.handle, mainMeta.statusId),
+          ...(quoted ? { quoted } : {}),
+        });
+        if (focal) break;
+      }
+      return tweets;
+    }
+
+    const classic = readPosts(scope);
+    const tweets = classic.length ? classic : readHistoryArticles(scope);
     const name = requested ? "" : readRichText(scope.querySelector('[data-testid=UserName]'), 160);
     if (!article && tweets.length === 0 && !name) return null;
     return {

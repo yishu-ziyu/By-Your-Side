@@ -1,5 +1,6 @@
 import { isPanelUrl } from './target-window.js';
 import { NUDGE_EXCERPT_LIMIT, NUDGE_RECENT_LIMIT, NUDGE_SELECTION_LIMIT, NUDGE_TEXT_LIMIT, type Nudge, type NudgeContext, type NudgeRecentPage, type NudgeResult } from '../../../shared/nudge.js';
+import { isExcludedNudgeUrl } from '../../../shared/nudge-gate.js';
 import type { ClientMessage, PageContext } from '../../../shared/protocol.js';
 import type { TaskView } from '../../../shared/task-view.js';
 import { NUDGE_ACT, NUDGE_UNDO, NUDGE_COOLDOWN_MS, NUDGE_DISMISS, NUDGE_DRAFT_KEY, NUDGE_KEY, NUDGE_PAGE, NUDGE_PANEL_KEY, NUDGE_PANEL_TTL_MS, NUDGE_SHOW, isNudgeOn, isHttpUrl, type NudgeCard, type StoredNudgeOffer, type NudgePanelReply } from '../shared/nudge.js';
@@ -67,7 +68,7 @@ export function installNudge(deps: Deps) {
   };
 
   const onPage = async (raw: PageReport, tabId: number, url: string): Promise<{ again: boolean }> => {
-    if (!await enabled()) return { again: false };
+    if (!await enabled() || isExcludedNudgeUrl(url)) return { again: false };
     const title = isString(raw.title) ? raw.title.slice(0, 500) : '';
     const text = isString(raw.text) ? raw.text.slice(0, NUDGE_TEXT_LIMIT) : '';
     const selection = isString(raw.selection) && raw.selection.trim() ? raw.selection.slice(0, NUDGE_SELECTION_LIMIT) : undefined;

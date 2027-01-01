@@ -31,6 +31,9 @@ test("only matching page kinds receive the read commands; no route leaks into un
   assert.equal(sitePage("https://www.youtube.com.example.org/watch?v=id"), null);
   assert.equal(sitePage("https://x.com/messages"), null);
   assert.equal(sitePage("https://x.com/i/bookmarks"), "bookmarks");
+  assert.equal(sitePage("https://x.com/i/history"), "bookmarks");
+  assert.equal(sitePage("https://x.com/i/history/likes"), "bookmarks");
+  assert.equal(sitePage("https://x.com/i/history/settings"), null);
   assert.equal(sitePage("https://www.youtube.com/@channel/videos"), "videos");
   assert.ok(!siteMethodHint("https://x.com/home")!.includes("x.read-post"));
   assert.deepEqual(siteMethodsFor("https://www.youtube.com/results?search_query=birds").map(m=>m.id), ["youtube.videos","youtube.search"]);
@@ -135,7 +138,7 @@ test("post preview matches the URL and keeps the quotation separately attributed
 });
 
 test("only recognized routes get a bounded first read",()=>{
-  for(const address of [url,video.url,"https://x.com/i/bookmarks","https://www.youtube.com/results?search_query=how"]) assert.ok(canUsePageIndex(address));
+  for(const address of [url,video.url,"https://x.com/i/bookmarks","https://x.com/i/history","https://x.com/i/history/likes","https://www.youtube.com/results?search_query=how"]) assert.ok(canUsePageIndex(address));
   for(const address of [url+"/photo/1","https://x.com/messages","https://x.com/p/article/456","https://www.youtube.com/watch?v=short","https://www.youtube.com/shorts/123","https://x.com.example.net/test/status/8"]) assert.ok(!canUsePageIndex(address));
   assert.ok(canUsePageIndex("https://github.com/cli/cli/releases"));
   assert.ok(!canUsePageIndex("https://github.com/cli/cli/issues/5"));
