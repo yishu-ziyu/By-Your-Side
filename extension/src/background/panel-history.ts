@@ -1,4 +1,4 @@
-import { isLeadSession, type Attachment, type HistoryBoundary } from "../../../shared/protocol.js";
+import { isAttachment, isLeadSession, type Attachment, type HistoryBoundary } from "../../../shared/protocol.js";
 import type { ReadingTranscript } from "../../../shared/reading.js";
 import type { PanelHistoryEntry, PanelHistoryItem, PanelHistoryServerMessage } from "../relay.js";
 import { toolStartForUi } from "../../../shared/tool-event-for-ui.js";
@@ -119,8 +119,31 @@ function withoutFormData(item: PanelHistoryItem): PanelHistoryItem {
   return { ...item, msg: { ...item.msg, event: { ...item.msg.event, confirm: kept } } };
 }
 
+// WHY: 用户图片附件正文已存进 IDB Blob；SW 历史只留微缩略图与 blobId 引用，避免每张图在 SW 堆与 256KB 落盘窗口重复驻留数 MB Base64。
+function compactUserAttachments(item: PanelHistoryItem): PanelHistoryItem {
+  if (item?.kind !== "user" || !item.attachments?.length) return item;
+  let changed = false;
+  const attachments = item.attachments.map(att => {
+    if (att.type === "image" && att.blobId && att.dataBase64) {
+      changed = true;
+
+      return { ...att, dataBase64: "" };
+    }
+
+    return att;
+  });
+
+  return changed ? { ...item, attachments } : item;
+}
+
 function cleanEntry(entry: PanelHistoryEntry): PanelHistoryEntry | null {
   const item = entry?.item;
+
+  if (item?.kind === "user") {
+    const compacted = compactUserAttachments(item);
+
+    return compacted === item ? entry : { ...entry, item: compacted };
+  }
 
   if (item?.kind !== "server" || item.msg.type !== "agent_event") return entry;
   const event = item.msg.event;
@@ -481,12 +504,12 @@ export class PanelHistory {
     }
 
     const shown = item;
-    item = withoutFormData(item);
+    item = compactUserAttachments(withoutFormData(item));
     const entry = { seq: this.nextSeq++, item, occurredAt: Date.now() };
     this.trackConfirm(this.appendNode(entry), shown);
     this.trimToLimit();
 
-    return shown === item ? entry : { ...entry, item: shown };
+    return shown.kind === "server" && shown !== item ? { ...entry, item: shown } : entry;
   }
 
   markUndelivered(seq: number, original: import("../../../shared/protocol.js").ClientMessage): void {
@@ -629,7 +652,7 @@ export class PanelHistory {
 
     for (const entry of list) {
       if (!entry || !Number.isInteger(entry.seq) || !entry.item || entry.seq < this.nextSeq) continue;
-      this.appendNode({ ...entry, item: withoutFormData(entry.item) });
+      this.appendNode({ ...entry, item: compactUserAttachments(withoutFormData(entry.item)) });
       this.nextSeq = entry.seq + 1;
     }
 
@@ -699,8 +722,62 @@ export class PanelHistory {
         finish();
         if (drop.has(seq) || item.undelivered) continue;
         const page = item.context;
+        const retained = item.attachments?.filter(isAttachment);
         turns.push({
-          role: "user", text: item.text, attachments: item.attachments, timestamp: occurredAt,
+          role: "user", text: item.text, ...(retained?.length ? { attachments: retained } : {}), timestamp: occurredAt,
+          context: page ? {
+            tabId: page.tabId ?? -1, title: page.title, url: page.url,
+            ...(page.selection ? { selection: { text: page.selection } } : {}),
+          } : undefined,
+        });
+        continue;
+      }
+      if (item.msg.type !== "agent_event" || !isLeadSession(item.msg.sessionId)) continue;
+      const event = item.msg.event;
+      if (event.kind === "text_delta" && !drop.has(seq)) {
+        if (!partial) startedAt = occurredAt;
+        partial += event.delta;
+      }
+      if (event.kind === "user_delivery") {
+        partial = "";
+        if (!drop.has(seq)) turns.push({ role: "assistant", text: event.delivery.text, timestamp: occurredAt });
+      }
+      if (event.kind === "agent_end") finish();
+    }
+    finish();
+    return turns;
+  }
+
+  // WHY: 删单条消息重写宿主历史时，按需从 IDB 回填保留轮次的用户图片原文，同时保持 SW 内存节点仍为 dataBase64: "" 不膨胀。
+  async retainedTurnsWithBlobs(
+    drop: Set<number>,
+    loadImageBase64: (blobId: string) => Promise<string | undefined>,
+  ): Promise<import("../../../shared/protocol.js").ChatTurn[]> {
+    const turns: import("../../../shared/protocol.js").ChatTurn[] = [];
+    let partial = "";
+    let startedAt: number | undefined;
+    const finish = () => {
+      if (partial.trim()) turns.push({ role: "assistant", text: partial, timestamp: startedAt });
+      partial = "";
+    };
+    for (let node = this.head; node; node = node.next) {
+      const { seq, item, occurredAt } = node.entry;
+      if (item.kind === "user") {
+        finish();
+        if (drop.has(seq) || item.undelivered) continue;
+        const page = item.context;
+        const hydrated: Attachment[] = [];
+        for (const att of item.attachments ?? []) {
+          if (att.type === "image" && !att.dataBase64 && att.blobId) {
+            const dataBase64 = await loadImageBase64(att.blobId).catch(() => undefined);
+            const restored = dataBase64 ? { ...att, dataBase64 } : null;
+            if (restored && isAttachment(restored)) hydrated.push(restored);
+          } else if (isAttachment(att)) {
+            hydrated.push(att);
+          }
+        }
+        turns.push({
+          role: "user", text: item.text, ...(hydrated.length ? { attachments: hydrated } : {}), timestamp: occurredAt,
           context: page ? {
             tabId: page.tabId ?? -1, title: page.title, url: page.url,
             ...(page.selection ? { selection: { text: page.selection } } : {}),

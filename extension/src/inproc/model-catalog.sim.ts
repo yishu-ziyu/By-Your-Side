@@ -309,6 +309,7 @@ test("当前工具调用的思考块保留，旧轮次不再携带", async () =>
 test("换到 ChatGPT 备用连接时不携带原连接的温度和请求头", async () => {
   const { createModelRuntime } = await loadModelRuntime();
   const runtime = createModelRuntime(() => {});
+  await runtime.ensureProviders(["openai-codex", "anthropic"]);
   const backup = runtime.models.getModels("openai-codex")[0]!;
   const primary = runtime.models.getModels("anthropic")[0]!;
   const calls: unknown[] = [];
@@ -648,4 +649,114 @@ test("内置服务商省略 baseUrl 时关闭并重开辅助或备用模型可�
   assert.equal(port.backupModel?.(), undefined);
   backupCfg = { provider: "inception", modelId: "mercury-3" };
   assert.equal(port.backupModel?.()?.id, "mercury-3", "关闭再重开内置备用模型同样应清除原熔断");
+});
+
+test("model-runtime 按需加载 pi-ai 服务商目录：冷启动 0 内置大目录，仅加载已配凭据的服务商并补叠加 liveModels", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+
+  // WHY: cold start must not eagerly register unused pi-ai providers (openrouter/vercel/bedrock/anthropic).
+  assert.equal(runtime.models.getProvider("openrouter"), undefined);
+  assert.equal(runtime.models.getProvider("vercel-ai-gateway"), undefined);
+  assert.equal(runtime.models.getProvider("amazon-bedrock"), undefined);
+  assert.equal(runtime.models.getProvider("kimi-coding"), undefined);
+  assert.ok(runtime.models.getProvider("stepfun"), "lightweight local stepfun provider stays ready synchronously");
+
+  // WHY: providerChoices() still lists all visible providers from the <30 KB static index without loading heavy chunks.
+  const choices = runtime.providerChoices();
+  assert.ok(choices.some((c) => c.id === "openrouter" && c.models.length > 50));
+  assert.ok(choices.some((c) => c.id === "kimi-coding" && c.models.includes("k3.2-flash")));
+  assert.equal(runtime.models.getProvider("openrouter"), undefined, "reading providerChoices must not trigger lazy provider imports");
+
+  // WHY: loading credentials for kimi-coding loads only kimi-coding, leaving other providers unloaded.
+  await runtime.credentials.load({ "kimi-coding": { type: "api_key", key: "k-live" } });
+  assert.ok(runtime.models.getProvider("kimi-coding"));
+  assert.equal(runtime.resolveModel({ provider: "kimi-coding", modelId: "k3.2-flash" }).provider, "kimi-coding");
+  assert.equal(runtime.models.getProvider("openrouter"), undefined);
+  assert.equal(runtime.models.getProvider("anthropic"), undefined);
+
+  // WHY: liveModels cached before a provider is loaded must automatically apply once that provider loads.
+  runtime.applyLiveModels({ openai: [{ id: "gpt-live-overlay-sim" }] });
+  assert.equal(runtime.models.getProvider("openai"), undefined);
+  await runtime.ensureProvider("openai");
+  assert.ok(runtime.models.getModels("openai").some((m) => m.id === "gpt-live-overlay-sim"));
+});
+
+test("settings 轻量目录索引 <30 KB、能力判定与 model-roles 完全一致，且 dist/settings.js 零静态引入 model-runtime/pi-ai", async () => {
+  const { existsSync, readFileSync, statSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const { createSettingsCatalog } = await import("../shared/provider-catalog.js");
+  const { classifyFastModel } = await import("../settings/model-roles.js");
+
+  const generatedPath = resolve("extension/src/shared/provider-catalog.generated.ts");
+  const generatedSize = statSync(generatedPath).size;
+  assert.ok(generatedSize < 30 * 1024, `expected provider-catalog.generated.ts < 30 KB, got ${generatedSize} bytes`);
+
+  const catalog = createSettingsCatalog();
+  const choices = catalog.providerChoices();
+  assert.ok(choices.length >= 35, `expected >= 35 providers, got ${choices.length}`);
+  assert.ok(choices.some((c) => c.id === "kimi-coding" && c.oauthLabel));
+  assert.ok(choices.some((c) => c.id === "openai-codex" && c.oauthLabel));
+  assert.ok(choices.some((c) => c.id === "stepfun" && c.models.includes("step-5")));
+
+  const kimi = catalog.resolveCapabilityModel({ provider: "kimi-coding", modelId: "k3.2-flash" });
+  const mercury = catalog.resolveCapabilityModel({ provider: "inception", modelId: "mercury-3" });
+  const step5 = catalog.resolveCapabilityModel({ provider: "stepfun", modelId: "step-5" });
+  const customQwen = catalog.resolveCapabilityModel({ provider: "custom", modelId: "qwen3-32b", baseUrl: "https://example.invalid/v1" });
+  assert.ok(kimi && mercury && step5 && customQwen);
+  assert.equal(classifyFastModel(kimi), "slow");
+  assert.equal(thinkingProfile(kimi).image, true);
+  assert.equal(classifyFastModel(mercury), "fast");
+  assert.equal(thinkingProfile(mercury).image, false);
+  assert.equal(classifyFastModel(step5), "slow");
+  assert.equal(thinkingProfile(step5).image, true);
+  assert.equal(customQwen.reasoning, true);
+
+  catalog.applyAntigravityCatalog({ current: "gemini-pro", images: true, models: [{ id: "gemini-pro", name: "Gemini Pro" }] });
+  assert.deepEqual(catalog.providerChoices().find((c) => c.id === "antigravity")?.models, ["gemini-pro"]);
+  assert.equal(thinkingProfile(catalog.resolveCapabilityModel({ provider: "antigravity", modelId: "gemini-pro" })!).image, true);
+
+  // WHY: verify built dist/settings.js never statically imports pi-ai or model-runtime (must stay behind dynamic import).
+  const distDir = resolve("extension/dist");
+  const settingsEntry = resolve(distDir, "settings.js");
+  if (existsSync(settingsEntry)) {
+    const visited = new Set<string>();
+    const walkStatic = (name: string) => {
+      if (visited.has(name)) return;
+      visited.add(name);
+      const text = readFileSync(resolve(distDir, name), "utf8");
+      for (const m of text.matchAll(/from"\.\/([^"]+)"/g)) walkStatic(m[1]!);
+    };
+    walkStatic("settings.js");
+    for (const file of visited) {
+      const text = readFileSync(resolve(distDir, file), "utf8");
+      assert.equal(text.includes("function createModelRuntime"), false, `settings static chunk ${file} must not define createModelRuntime`);
+      assert.equal(text.includes("InMemoryCredentialStore"), false, `settings static chunk ${file} must not bundle pi-ai credential store`);
+      assert.equal(text.includes("builtinModels"), false, `settings static chunk ${file} must not bundle builtinModels`);
+      assert.equal(text.includes("createModels("), false, `settings static chunk ${file} must not bundle pi-ai createModels`);
+    }
+    const settingsSrc = readFileSync(settingsEntry, "utf8");
+    const lazyTargets = [...settingsSrc.matchAll(/import\("\.\/([^"]+)"\)/g)].map((m) => m[1]!);
+    assert.ok(lazyTargets.length >= 1, "settings.js must keep model-runtime behind a dynamic import()");
+    for (const chunk of lazyTargets) assert.ok(existsSync(resolve(distDir, chunk)), `dynamic chunk ${chunk} must exist in dist/`);
+  }
+
+  // WHY: verify dist/inproc.js does not statically bundle unused heavy pi-ai provider catalogs (they must live in lazy chunks).
+  const inprocEntry = resolve(distDir, "inproc.js");
+  if (existsSync(inprocEntry)) {
+    const visited = new Set<string>();
+    const walkStatic = (name: string) => {
+      if (visited.has(name)) return;
+      visited.add(name);
+      const text = readFileSync(resolve(distDir, name), "utf8");
+      for (const m of text.matchAll(/from"\.\/([^"]+)"/g)) walkStatic(m[1]!);
+    };
+    walkStatic("inproc.js");
+    for (const file of visited) {
+      const text = readFileSync(resolve(distDir, file), "utf8");
+      assert.equal(text.includes("function amazonBedrockProvider"), false, `inproc static chunk ${file} must not define amazon-bedrock provider`);
+      assert.equal(text.includes("function openrouterProvider"), false, `inproc static chunk ${file} must not define openrouter provider`);
+      assert.equal(text.includes("function vercelAIGatewayProvider"), false, `inproc static chunk ${file} must not define vercel-ai-gateway provider`);
+    }
+  }
 });

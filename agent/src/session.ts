@@ -67,6 +67,7 @@ import { RunNotStarted, userWaiting, withModelFailover, type AgentLoop, type Mod
 import { PiSessionPersistence } from "./pi-session-persistence.js";
 import type { SessionLogPort } from "./session-log.js";
 import { earlierResultContent } from "./context-fit.js";
+import { hydrateContentParts, isToolImageRefPart, type ToolImageStore } from "./tool-image-ref.js";
 import { customText, DurableAgentLoop } from "./durable-loop.js";
 import type { Storage } from "@earendil-works/pi-durable";
 import type { AgentRunState, AgentUiEvent, Attachment, FileAttachment, ImageAttachment, ModelOption, PageContext, SendConfirmView, TabInfo } from "../../shared/protocol.js";
@@ -161,7 +162,7 @@ export interface SessionCreateOptions {
   modelPattern?: string;
   fallbackModelPattern?: string;
   onModelFailover?: (from: string, to: string) => void;
-  loop?: { models: ModelPort; cwd: string; session?: SessionLogPort; openStorage?: (conversationId: string) => Promise<Storage> };
+  loop?: { models: ModelPort; cwd: string; session?: SessionLogPort; openStorage?: (conversationId: string) => Promise<Storage>; toolImageStore?: ToolImageStore };
   artifactPersistence?: ArtifactPersistence;
   renderImage?: ImageRenderer;
   customTools?: ToolDefinition[];
@@ -1185,7 +1186,15 @@ if(required.includes(key))candidates.set(key,attachment);
           ...(sendOptions ? [createSendUserMessageTool(sendOptions)] : []),
           ...(artifactStore ? [createArtifactsTool({ store: artifactStore, renderImage: options?.renderImage, modelSeesImages: () => resultHost?.modelSeesImages() ?? false })] : []),
           createAnswerUiGuideTool(() => productContext?.miniApps?.() ?? Promise.resolve(false)),
-          createReadAttachmentTool(() => resultHost?.userAttachments() ?? [], file => resultHost?.downloadedOriginal(file), () => resultHost?.modelSeesImages() ?? false, name => earlierResultContent(resultHost?.session?.agent.state.messages, name)),
+          createReadAttachmentTool(
+            () => resultHost?.userAttachments() ?? [],
+            file => resultHost?.downloadedOriginal(file),
+            () => resultHost?.modelSeesImages() ?? false,
+            async name => {
+              const content = earlierResultContent(resultHost?.session?.agent.state.messages, name);
+              return content && options.loop?.toolImageStore ? hydrateContentParts(content, options.loop.toolImageStore) : content;
+            },
+          ),
         ];
 
       const restored = options.loop.session ? await PiSessionPersistence.open(options.loop.session) : undefined;
@@ -1202,6 +1211,7 @@ if(required.includes(key))candidates.set(key,attachment);
         appendPrompt, cwd: options.loop.cwd,
         extensionFactories,
         openStorage: options.loop.openStorage,
+        toolImageStore: options.loop.toolImageStore,
         onHookError: (event, message) => console.error(`[sideagent] 钩子 ${event} 出错：${message}`),
         onModelRequest: request => {
           resultHost?.modelRequestTrace.observe({ ...request, effort: resultHost.session?.model ? resultHost.mainEffort.level(resultHost.session.model) : undefined, origin: resultHost.modelOrigin() });
@@ -1252,6 +1262,7 @@ if(required.includes(key))candidates.set(key,attachment);
       wrapper.explicitDelivery = !!leadConversationId;
       wrapper.sendOptions = sendOptions;
       wrapper.artifactStore = artifactStore;
+      wrapper.toolImageStore = options.loop.toolImageStore;
       wrapper.voiceConversationId = options?.conversationId ?? null;
       deliveryEmit.current = event => wrapper.emitValidatedDelivery(event);
       wrapper.productContext = productContext;
@@ -1325,6 +1336,7 @@ if(required.includes(key))candidates.set(key,attachment);
   isToolActive(name: string): boolean { return this.session?.getActiveToolNames().includes(name) ?? true; }
 
   private artifactStore: ArtifactStore | null = null;
+  private toolImageStore: ToolImageStore | undefined;
 
   private attachedFiles: Attachment[] = [];
 
@@ -3740,7 +3752,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
             const parts: unknown = event.result?.content;
 
             const text = Array.isArray(parts) ? parts.flatMap((part: unknown) => {
-              if (!part || typeof part !== "object" || !("type" in part) || part.type !== "text" || !("text" in part) || typeof part.text !== "string") return [];
+              if (!part || typeof part !== "object" || !("type" in part) || part.type !== "text" || !("text" in part) || typeof part.text !== "string" || isToolImageRefPart(part)) return [];
 
               return [part.text];
             }).join("\n") : "";
@@ -3914,6 +3926,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       files: () => this.runFiles(),
       copyScope: () => this.copyScope(),
       copies: current => this.checkCopies(current),
+      toolImageStore: () => this.toolImageStore,
     },
     page: () => {
       const rpc = this.rpc;
@@ -4022,14 +4035,23 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
   noteSavedFile(event: AgentUiEvent, runId = this.deliveryRunId()): void {
     if (event.kind !== "artifact") return;
 
-    if (event.action === "deleted" || event.content === undefined) {
+    if (event.action === "deleted") {
       this.savedFiles.delete(event.filename);
 
       return;
     }
 
     const content = event.content;
-    this.savedFiles.set(event.filename, { runId, chars: content.length, lines: content.split("\n").length - (content.endsWith("\n") ? 1 : 0), savedAt: Date.now() });
+    const meta = event as { chars?: number; lines?: number };
+    if (content === undefined && meta.chars === undefined) {
+      this.savedFiles.delete(event.filename);
+
+      return;
+    }
+
+    const chars = content !== undefined ? content.length : (meta.chars ?? 0);
+    const lines = content !== undefined ? content.split("\n").length - (content.endsWith("\n") ? 1 : 0) : (meta.lines ?? 0);
+    this.savedFiles.set(event.filename, { runId, chars, lines, savedAt: Date.now() });
   }
 
   private runFiles(): GoalCheckFile[] {
@@ -4525,7 +4547,7 @@ function runProducedNothing(messages: AgentEndEvent["messages"]): boolean {
 function firstText(result: unknown): string {
   if (result && typeof result === "object" && Array.isArray((result as AgentToolResult<unknown>).content)) {
     for (const block of (result as AgentToolResult<unknown>).content) {
-      if (block.type === "text") return block.text.slice(0, RESULT_TEXT_MAX);
+      if (block.type === "text" && !isToolImageRefPart(block)) return block.text.slice(0, RESULT_TEXT_MAX);
     }
   }
 
@@ -4533,7 +4555,12 @@ function firstText(result: unknown): string {
 }
 
 function firstResultText(result: { content?: unknown } | undefined): string {
-  const first: unknown = Array.isArray(result?.content) ? result.content[0] : undefined;
+  if (!Array.isArray(result?.content)) return "";
+  for (const part of result.content) {
+    if (part && typeof part === "object" && "type" in part && part.type === "text" && "text" in part && typeof part.text === "string" && !isToolImageRefPart(part)) {
+      return part.text;
+    }
+  }
 
-  return first && typeof first === "object" && "text" in first && typeof first.text === "string" ? first.text : "";
+  return "";
 }

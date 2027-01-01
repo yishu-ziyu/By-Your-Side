@@ -308,7 +308,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
   const uploadPayload = async (name: string): Promise<UploadFilePayload> => {
     const store = files?.();
-    const saved = store?.get(name);
+    const saved = store ? await (store.read ? store.read(name) : store.get(name)) : undefined;
 
     if (store && saved !== undefined) return { name, type: UPLOAD_TYPES.get(name.split(".").pop()?.toLowerCase() ?? "") ?? "", ...(store.isImage(name) ? { base64: saved } : { text: saved }) };
     const attached = (execution?.attachments?.() ?? []).filter(a => a.type === "file" || a.type === "image");

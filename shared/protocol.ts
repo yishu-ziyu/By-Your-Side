@@ -91,6 +91,8 @@ export interface ImageAttachment {
   note?: string;
   circle?: number;
   pick?: PagePick;
+  thumbnail?: string;
+  blobId?: string;
 }
 
 export const FILE_READ_MAX_BYTES = 50 * 1024 * 1024;
@@ -187,6 +189,10 @@ export function isAttachment(v: unknown): v is Attachment {
   if (a.pick !== undefined && !isPagePick(a.pick)) return false;
 
   if (a.circle !== undefined && !(Number.isSafeInteger(a.circle) && Number(a.circle) >= 1 && Number(a.circle) <= 99)) return false;
+
+  if (a.thumbnail !== undefined && (typeof a.thumbnail !== "string" || a.thumbnail.length > 32_768)) return false;
+
+  if (a.blobId !== undefined && (typeof a.blobId !== "string" || !a.blobId || a.blobId.length > 128)) return false;
 
   if (
     a.mimeType !== "image/png" &&
@@ -526,7 +532,7 @@ export type AgentUiEvent =
   | { kind: "run_stopped" }
   | { kind: "goal_check"; items?: import("./task-goals.js").ReviewedGoal[]; status: "done" | "needs_user" | "continue" | "open" | "blocked" | "checking" | "unavailable";  pageRead?: boolean; remaining?: string; correction?: string;  finding?: string;  held?: boolean;  step?: { at: number; of: number }; canContinue?: boolean; }
   | { kind: "user_delivery"; delivery: UserDelivery }
-  | { kind: "artifact"; action: "saved" | "deleted"; filename: string; content?: string; encoding?: "base64" }
+  | { kind: "artifact"; action: "saved" | "deleted"; filename: string; content?: string; encoding?: "base64"; bytes?: number; chars?: number; lines?: number; thumbnail?: string }
   | { kind: "user_delivery_stream"; stream: import('./voice.js').UserDeliveryStream }
   | { kind: "notice"; message: string; receipt?: TaskReceipt;plan?:import("./voice.js").VoicePlanSummary;
       progress?: true;
@@ -1277,7 +1283,12 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]: (msg: Age
   send_confirm_wait: (msg) => typeof msg.event.waiting === "boolean" && validSendConfirm(msg.event.confirm),
   guide_wait: (msg) => typeof msg.event.waiting === "boolean",
   goal_check: (msg) => typeof msg.event.status === "string" && (msg.event.items === undefined || isGoalReview(msg.event.items)),
-  artifact: (msg) => typeof msg.event.filename === "string" && ["saved", "deleted"].includes(msg.event.action),
+  artifact: (msg) => typeof msg.event.filename === "string"
+    && ["saved", "deleted"].includes(msg.event.action)
+    && (msg.event.bytes === undefined || (Number.isSafeInteger(msg.event.bytes) && msg.event.bytes >= 0))
+    && (msg.event.chars === undefined || (Number.isSafeInteger(msg.event.chars) && msg.event.chars >= 0))
+    && (msg.event.lines === undefined || (Number.isSafeInteger(msg.event.lines) && msg.event.lines >= 0))
+    && (msg.event.thumbnail === undefined || (typeof msg.event.thumbnail === "string" && msg.event.thumbnail.length <= 32_768)),
   answer_sources: (msg) => Array.isArray(msg.event.sources),
   fact_check: (msg) => typeof msg.event.answer === "string" && Array.isArray(msg.event.problems),
   thinking_level: () => true,

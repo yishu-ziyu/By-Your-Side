@@ -30,5 +30,6 @@ export { SiteExperienceStore } from "./site-experience.js";
 export { LearnedOperationStore } from "./learned-operations.js";
 
 export type { ArtifactPersistence, ImageRenderer, RenderImageRequest, RenderImageResult } from "./artifacts-tool.js";
+export type { ToolImageBlob, ToolImageStore } from "./tool-image-ref.js";
 
 export { SessionLog, type SessionLogPort } from "./session-log.js";

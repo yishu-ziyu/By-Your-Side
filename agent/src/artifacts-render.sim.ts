@@ -233,3 +233,78 @@ test("以前存下的文件超过总量也全部能读能删，只是不再增�
   assert.equal(store.delete("旧图-1.png"), true);
   assert.equal(store.names().length, 19);
 });
+
+test("元数据索引模式：开会话零正文常驻、存图落盘即释放且广播不带 content、按需 read 回读", async () => {
+  const disk = new Map<string, { content: string; encoding?: "base64"; shown?: boolean; thumbnail?: string }>();
+  const events: AgentUiEvent[] = [];
+  const fakeThumb = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+
+  const persistence: import("./artifacts-tool.js").ArtifactPersistence = {
+    load: async () => [...disk.entries()].map(([filename, item]) => ({
+      filename,
+      encoding: item.encoding,
+      bytes: item.content.length,
+      chars: item.content.length,
+      shown: item.shown,
+      thumbnail: item.thumbnail,
+    })),
+    read: async filename => {
+      const hit = disk.get(filename);
+      return hit ? { filename, content: hit.content, encoding: hit.encoding, shown: hit.shown, thumbnail: hit.thumbnail } : undefined;
+    },
+    save: async item => {
+      const thumbnail = item.encoding === "base64" ? fakeThumb : undefined;
+      disk.set(item.filename, { content: item.content, encoding: item.encoding, shown: item.shown, thumbnail });
+      return { filename: item.filename, encoding: item.encoding, bytes: item.bytes ?? item.content.length, chars: item.content.length, shown: item.shown, thumbnail };
+    },
+    delete: async filename => { disk.delete(filename); },
+  };
+
+  disk.set("history.png", { content: "H".repeat(2_000_000), encoding: "base64", shown: true, thumbnail: fakeThumb });
+  const initialMeta = await persistence.load();
+  const store = createArtifactStore(ev => events.push(ev), persistence, initialMeta);
+
+  assert.equal(store.has?.("history.png"), true);
+  assert.equal(store.isImage("history.png"), true);
+  assert.equal(store.get("history.png"), undefined, "开会话时不把历史 2MB 图片塞进内存 Map");
+  assert.equal(await store.read?.("history.png"), "H".repeat(2_000_000), "按需 read 从持久化层回读");
+  assert.equal(store.get("history.png"), undefined, "回读图片后同样不常驻内存");
+
+  const shotPayload = "S".repeat(1_500_000);
+  for (let i = 1; i <= 3; i += 1) {
+    store.saveImage(shotPayload, { filename: `shot-${i}.png`, deliver: true });
+  }
+  await store.flush?.();
+
+  for (let i = 1; i <= 3; i += 1) {
+    assert.equal(store.get(`shot-${i}.png`), undefined, "3 连截落盘后堆内存立刻释放 Base64");
+    assert.equal(await store.read?.(`shot-${i}.png`), shotPayload);
+  }
+  assert.equal(events.length, 3);
+  for (const ev of events) {
+    assert.equal(ev.kind, "artifact");
+    if (ev.kind === "artifact") {
+      assert.equal(ev.content, undefined, "广播事件不再携带数 MB content");
+      assert.equal(ev.thumbnail, fakeThumb);
+      assert.ok((ev.bytes ?? 0) > 0);
+    }
+  }
+
+  for (let i = 0; i < 12; i += 1) store.save(`note-${i}.txt`, `body-${i}`, true);
+  await store.flush?.();
+  assert.equal(store.get("note-0.txt"), undefined, "文本缓存受 LRU 上限裁剪");
+  assert.equal(await store.read?.("note-0.txt"), "body-0", "被 LRU 淘汰的旧文本仍可按需回读");
+
+  const tool = createArtifactsTool({
+    store,
+    renderImage: async () => ({ base64: SAMPLE_PNG_BASE64, width: 100, height: 100, bytes: 68 }),
+    modelSeesImages: () => true,
+  });
+  const got = await tool.execute("g1", { command: "get", filename: "note-0.txt" } as never, undefined, undefined, undefined as never);
+  assert.deepEqual(got.content, [{ type: "text", text: "body-0" }]);
+
+  const rendered = await tool.execute("r1", { command: "render", filename: "out.png", content: "<div>hi</div>", deliver: true } as never, undefined, undefined, undefined as never);
+  assert.equal(rendered.content.length, 2);
+  assert.equal(rendered.content[1]?.type, "image");
+  assert.equal(store.get("out.png"), undefined, "render 后即使返回图片给模型，堆内也不常驻");
+});

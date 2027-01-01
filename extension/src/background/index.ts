@@ -63,6 +63,8 @@ import { CLEAR_CHAT_HISTORY, BLANK_DRAFT_PREFIX, DRAFT_GENERATION, PANEL_PORT_NA
 import { resolveBackgroundSyncTarget, ensureClearedConversations, isBlankHome } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, exchangeRows, historyKeysToDrop, historyUpdatedAt, storedExchanges, type StoredPanelHistory, type WaitingExchange } from "./panel-history.js";
+import { readUserAttachmentBlob, writeUserAttachmentBlob } from "../shared/durable-store.js";
+import { blobToBase64 } from "../shared/image-thumb.js";
 import { HOST_RECOVERY_KEY, Uplink, type UplinkHandlers } from "./uplink.js";
 import { rememberTaskTab, taskPageContext } from "./task-pages.js";
 import { retryPageNotice } from "./retry-page.js";
@@ -2576,6 +2578,14 @@ function broadcast(msg: BgToPanel): void {
 }
 
 function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0], retryOf?: string): ReturnType<PanelHistory["record"]> {
+  // WHY: 定向插话或任务分拆路由到新会话时，SW 在剥离 dataBase64 进 PanelHistory 前确保目标 conversationId 名下写入 IDB Blob，避免目标会话读不到原图。
+  if (item.kind === "user" && item.attachments?.length) {
+    for (const att of item.attachments) {
+      if (att.type === "image" && att.blobId && att.dataBase64) {
+        void writeUserAttachmentBlob(conversationId, { id: att.blobId, mimeType: att.mimeType, dataBase64: att.dataBase64, thumbnail: att.thumbnail }).catch(() => {});
+      }
+    }
+  }
   const entry = panelHistory.record(item, retryOf);
   if (disposed) return entry;
 
@@ -4110,7 +4120,12 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
             item.msg.type === "agent_event" && ["text_delta", "user_delivery", "user_delivery_stream"].includes(item.msg.event.kind));
           if (changesContext) {
             const windowStart = panelHistory.historyBoundary();
-            await updateHostHistory({ conversationId, windowStart, turns: panelHistory.retainedTurns(drop) });
+            const turns = await panelHistory.retainedTurnsWithBlobs(drop, async blobId => {
+              const stored = await readUserAttachmentBlob(conversationId, blobId).catch(() => undefined);
+
+              return stored ? blobToBase64(stored.blob) : undefined;
+            });
+            await updateHostHistory({ conversationId, windowStart, turns });
           }
           const removed = panelHistory.deleteEntries(drop);
           await saveHistory();

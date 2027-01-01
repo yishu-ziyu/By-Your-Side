@@ -1,4 +1,4 @@
-import type { ProviderChoice } from "../inproc/model-runtime.js";
+import type { ProviderChoice } from "../shared/provider-catalog.js";
 
 export interface Entry { key: string; name: string; members: Array<{ id: string; region?: string }> }
 

@@ -13,7 +13,7 @@ import { VoiceCaptureRecorder } from "../../../shared/voice-capture-core.js";
 import { createVoiceCaptureSink } from "../shared/trace-store.js";
 import { openConversationStore } from "./conversation-store.js";
 import { base64Bytes } from "../../../shared/bytes.js";
-import { listArtifacts, writeArtifact, deleteArtifact, clearAllSessionData, clearConversationsDb, clearDurableStorage } from "../shared/durable-store.js";
+import { listArtifactMeta, readArtifact, writeArtifact, deleteArtifact, writeToolImageBlob, readToolImageBlob, deleteToolImageBlob, clearAllSessionData, clearConversationsDb, clearDurableStorage } from "../shared/durable-store.js";
 import { openPiSession } from "./pi-session-idb.js";
 import { openDurableStorage } from "./durable-storage.js";
 import { IdbDocument } from "./document-idb.js";
@@ -121,10 +121,24 @@ export function startInprocHost(deps: InprocHostDeps): void {
       learnedOperations,
       createRuntime: async (id, emit, summary) => {
         const session = await openPiSession(id);
-        const files: ArtifactPersistence = {load:()=>listArtifacts(id),save:item=>writeArtifact(id,item),delete:filename=>deleteArtifact(id,filename)};
+        const files: ArtifactPersistence = {
+          load: () => listArtifactMeta(id),
+          read: filename => readArtifact(id, filename),
+          save: item => writeArtifact(id, item),
+          delete: filename => deleteArtifact(id, filename),
+        };
+        const toolImageStore = {
+          put: (key: string, image: { data: string; mimeType: string }) => writeToolImageBlob(id, key, image),
+          get: (key: string) => readToolImageBlob(id, key),
+          delete: (key: string) => deleteToolImageBlob(id, key),
+        };
 
-        return createConversationRuntime(id, emit, summary?.model ?? currentPattern(), {
-        loop: { models: modelPort, cwd: "/", session, openStorage: openDurableStorage },
+        const modelPattern = summary?.model ?? currentPattern();
+        const slash = modelPattern.indexOf("/");
+        if (slash > 0) await models.ensureProvider(modelPattern.slice(0, slash));
+
+        return createConversationRuntime(id, emit, modelPattern, {
+        loop: { models: modelPort, cwd: "/", session, openStorage: openDurableStorage, toolImageStore },
         artifactPersistence: files,
         memoryStore,
         taskHistory,
@@ -359,6 +373,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
       storedConnections = readConnectionMap(message.connections);
       storedCredentials = message.credentials ?? {};
       await models.credentials.load(storedCredentials);
+      await models.ensureProviders([selected?.provider, fastSelected?.provider, backupSelected?.provider, ...Object.keys(storedConnections)].filter((id): id is string => Boolean(id)));
       await models.applyCodexCatalog(message.codexCatalog);
       models.applyCustomCatalog(message.customCatalog);
       models.applyOpenDesignCatalog(message.opendesignCatalog);

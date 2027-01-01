@@ -10,10 +10,12 @@ const ARTIFACT_MAX_CHARS = 256_000;
 
 const IMAGE_ARTIFACT_MAX_CHARS = 8_000_000;
 
-// WHY: every file of a conversation is loaded into memory when it opens. The total still fits 16 images or 500 texts at their own limit.
+// WHY: 元数据索引常驻内存，图片等大体积正文落盘后立即释放，只在模型显式读取时按需回读 IDB；总字符配额仍按元数据计数限制单会话容量。
 const CONVERSATION_MAX_CHARS = 128_000_000;
 
 const CONVERSATION_MAX_FILES = 500;
+
+const TEXT_CACHE_MAX = 8;
 
 const FILENAME = /^[^/\\:*?"<>|.][^/\\:*?"<>|]{0,99}\.[A-Za-z0-9]{1,8}$/;
 
@@ -38,8 +40,24 @@ export interface SaveImageOptions {
   deliver?: boolean;
 }
 
+export type ArtifactMeta = {
+  filename: string;
+  encoding?: "base64";
+  mimeType?: string;
+  bytes?: number;
+  chars?: number;
+  lines?: number;
+  shown?: boolean;
+  thumbnail?: string;
+};
+
+export type ArtifactData = ArtifactMeta & { content?: string };
+
 export interface ArtifactStore {
   get(filename: string): string | undefined;
+  read?(filename: string): Promise<string | undefined>;
+  has?(filename: string): boolean;
+  meta?(filename: string): ArtifactMeta | undefined;
   isImage(filename: string): boolean;
   names(): string[];
   save(filename: string, content: string, deliver?: boolean): { overwritten: boolean; shown: boolean };
@@ -52,44 +70,92 @@ export function assertArtifactFilename(filename: string): void {
   if (!FILENAME.test(filename)) throw new Error(`文件名无效：${JSON.stringify(filename)}。只用一层文件名并带扩展名，例如 products.csv。`);
 }
 
-export type ArtifactData = {filename: string; content: string; encoding?: "base64"; shown?: boolean};
-
 export interface ArtifactPersistence {
   load(): Promise<ArtifactData[]>;
-  save(item: ArtifactData): Promise<void>;
+  read?(filename: string): Promise<ArtifactData | undefined>;
+  save(item: ArtifactMeta & { content: string }): Promise<ArtifactMeta | void>;
   delete(filename: string): Promise<void>;
 }
 
+function estimateBytes(content: string, encoding?: "base64"): number {
+  if (encoding === "base64") {
+    const pad = content.endsWith("==") ? 2 : content.endsWith("=") ? 1 : 0;
+
+    return Math.max(0, Math.floor((content.length * 3) / 4) - pad);
+  }
+
+  return new TextEncoder().encode(content).length;
+}
+
+function countLines(content: string): number {
+  return content.split("\n").length - (content.endsWith("\n") ? 1 : 0);
+}
+
 export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string | null) => void, persistence?: ArtifactPersistence, initial: ArtifactData[] = [], currentRun?: () => string | null): ArtifactStore {
-  const files = new Map<string, string>();
-  const images = new Set<string>();
-  const shown = new Set<string>();
+  type IndexEntry = { chars: number; bytes: number; lines: number; encoding?: "base64"; mimeType?: string; shown: boolean; thumbnail?: string };
+  const externalStore = Boolean(persistence?.read);
+  const index = new Map<string, IndexEntry>();
+  const cache = new Map<string, string>();
+  const pending = new Map<string, string>();
+
+  const cacheText = (filename: string, content: string) => {
+    if (!externalStore) {
+      cache.set(filename, content);
+      return;
+    }
+    cache.delete(filename);
+    cache.set(filename, content);
+    while (cache.size > TEXT_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  };
 
   for (const item of initial) {
-    files.set(item.filename, item.content);
-    if (item.shown !== false) shown.add(item.filename);
-
-    if (item.encoding === "base64") images.add(item.filename);
+    const isImg = item.encoding === "base64";
+    const chars = item.chars ?? item.content?.length ?? (item.bytes !== undefined && isImg ? Math.ceil(item.bytes / 3) * 4 : 0);
+    const bytes = item.bytes ?? (item.content !== undefined ? estimateBytes(item.content, item.encoding) : 0);
+    const lines = item.lines ?? (!isImg && item.content !== undefined ? countLines(item.content) : 0);
+    index.set(item.filename, {
+      chars,
+      bytes,
+      lines,
+      ...(isImg ? { encoding: "base64" } : {}),
+      ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+      shown: item.shown !== false,
+      ...(item.thumbnail ? { thumbnail: item.thumbnail } : {}),
+    });
+    if (item.content !== undefined && !externalStore) cache.set(item.filename, item.content);
   }
 
   // WHY: files saved before this limit stay readable, replaceable and deletable; only growth is refused.
-  const put = (filename: string, content: string): boolean => {
-    const before = files.get(filename);
-    const growth = content.length - (before?.length ?? 0);
-    const used = [...files.values()].reduce((sum, saved) => sum + saved.length, 0);
-    const problem = before === undefined && files.size >= CONVERSATION_MAX_FILES ? `本会话已有 ${files.size} 个文件，上限 ${CONVERSATION_MAX_FILES} 个`
+  const putMeta = (filename: string, content: string, encoding?: "base64", deliver?: boolean): { overwritten: boolean; entry: IndexEntry } => {
+    const before = index.get(filename);
+    const growth = content.length - (before?.chars ?? 0);
+    let used = 0;
+    for (const saved of index.values()) used += saved.chars;
+    const problem = before === undefined && index.size >= CONVERSATION_MAX_FILES ? `本会话已有 ${index.size} 个文件，上限 ${CONVERSATION_MAX_FILES} 个`
       : growth > 0 && used + growth > CONVERSATION_MAX_CHARS ? `本会话的文件已有 ${used} 字符，存下后共 ${used + growth} 字符，上限 ${CONVERSATION_MAX_CHARS}` : "";
 
     if (problem) {
-      const working = [...files.keys()].filter(name => name !== filename && !shown.has(name))
-        .sort((a, b) => files.get(b)!.length - files.get(a)!.length).slice(0, 5);
+      const working = [...index.entries()].filter(([name, entry]) => name !== filename && !entry.shown)
+        .sort(([, a], [, b]) => b.chars - a.chars).slice(0, 5).map(([name]) => name);
 
       throw new Error(`${filename} 没有保存：${problem}。已有文件都没有变。${working.length ? `可以先删掉不再需要的工作文件，例如 ${working.join("、")}。` : ""}不要为腾地方删除已交给用户的文件；放不下就告诉用户，请他在新会话里继续。`);
     }
 
-    files.set(filename, content);
+    const shown = deliver === true || Boolean(before?.shown);
+    const entry: IndexEntry = {
+      chars: content.length,
+      bytes: estimateBytes(content, encoding),
+      lines: encoding === "base64" ? 0 : countLines(content),
+      ...(encoding ? { encoding } : {}),
+      shown,
+    };
+    index.set(filename, entry);
 
-    return before !== undefined;
+    return { overwritten: before !== undefined, entry };
   };
 
   let tail: Promise<void> = Promise.resolve();
@@ -97,28 +163,76 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
   const unsaved = new Map<string, () => Promise<void>>();
   let failure: unknown;
 
-  const publish = (event: Extract<AgentUiEvent,{kind:"artifact"}>, visible = true) => {
+  const publish = (filename: string, action: "saved" | "deleted", payload: { content?: string; entry?: IndexEntry }, visible = true) => {
     if (!persistence) {
-      if (visible) emit(event);
+      if (!visible) return;
+      if (action === "deleted") emit({ kind: "artifact", action: "deleted", filename });
+      else {
+        const entry = payload.entry!;
+        emit({
+          kind: "artifact",
+          action: "saved",
+          filename,
+          content: payload.content,
+          ...(entry.encoding ? { encoding: entry.encoding } : {}),
+          bytes: entry.bytes,
+          chars: entry.chars,
+          lines: entry.lines,
+        });
+      }
 
       return;
     }
 
     const runId = currentRun?.();
     const write = async (): Promise<void> => {
-      if(event.action === "deleted") await persistence.delete(event.filename);
-      else {
-        const item: ArtifactData = {filename:event.filename,content:event.content!,shown:visible};
-
-        if(event.encoding)item.encoding=event.encoding;
-        await persistence.save(item);
+      if (action === "deleted") {
+        await persistence.delete(filename);
+        if (visible) emit({ kind: "artifact", action: "deleted", filename }, runId);
+        return;
       }
 
-      if (visible) emit(event, runId);
+      const entry = payload.entry!;
+      const content = payload.content!;
+      const item: ArtifactMeta & { content: string } = {
+        filename,
+        content,
+        shown: visible,
+        bytes: entry.bytes,
+        chars: entry.chars,
+        lines: entry.lines,
+        ...(entry.encoding ? { encoding: entry.encoding } : {}),
+      };
+      const persisted = await persistence.save(item);
+      const current = index.get(filename);
+      if (persisted && current === entry) {
+        if (persisted.bytes !== undefined) current.bytes = persisted.bytes;
+        if (persisted.thumbnail) current.thumbnail = persisted.thumbnail;
+        if (persisted.mimeType) current.mimeType = persisted.mimeType;
+      }
+      // WHY: 图片正文落盘进 IDB Blob 后立刻从堆中释放，广播只带元数据与微缩略图，避免数 MB Base64 经 IPC 克隆并在内存常驻。
+      if (externalStore && pending.get(filename) === content) {
+        pending.delete(filename);
+        if (entry.encoding !== "base64") cacheText(filename, content);
+      }
+
+      if (visible) {
+        const meta = current === entry ? current : entry;
+        emit({
+          kind: "artifact",
+          action: "saved",
+          filename,
+          ...(meta.encoding ? { encoding: meta.encoding } : {}),
+          bytes: meta.bytes,
+          chars: meta.chars,
+          lines: meta.lines,
+          ...(meta.thumbnail ? { thumbnail: meta.thumbnail } : {}),
+        }, runId);
+      }
     };
 
-    unsaved.set(event.filename, write);
-    tail = tail.then(() => writeUnsaved(event.filename, write)).catch(error => { failure = error; });
+    unsaved.set(filename, write);
+    tail = tail.then(() => writeUnsaved(filename, write)).catch(error => { failure = error; });
   };
 
   const writeUnsaved = async (filename: string, write: () => Promise<void>): Promise<void> => {
@@ -128,6 +242,22 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
   };
 
   const pad = (n: number) => String(n).padStart(2, "0");
+
+  const metaOf = (filename: string): ArtifactMeta | undefined => {
+    const entry = index.get(filename);
+    if (!entry) return undefined;
+
+    return {
+      filename,
+      bytes: entry.bytes,
+      chars: entry.chars,
+      lines: entry.lines,
+      shown: entry.shown,
+      ...(entry.encoding ? { encoding: entry.encoding } : {}),
+      ...(entry.mimeType ? { mimeType: entry.mimeType } : {}),
+      ...(entry.thumbnail ? { thumbnail: entry.thumbnail } : {}),
+    };
+  };
 
   return {
     flush: async () => {
@@ -143,23 +273,34 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
       tail = tail.then(async () => { for (const [filename, write] of [...unsaved]) await writeUnsaved(filename, write).catch(() => {}); });
       await tail;
     },
-    get: filename => files.get(filename),
-    isImage: filename => images.has(filename),
-    names: () => [...files.keys()],
+    get: filename => pending.get(filename) ?? cache.get(filename),
+    async read(filename) {
+      const local = pending.get(filename) ?? cache.get(filename);
+      if (local !== undefined) return local;
+      if (!index.has(filename) || !persistence?.read) return undefined;
+      const loaded = await persistence.read(filename);
+      if (!loaded || loaded.content === undefined) return undefined;
+      if (loaded.encoding !== "base64") cacheText(filename, loaded.content);
+
+      return loaded.content;
+    },
+    has: filename => index.has(filename),
+    meta: metaOf,
+    isImage: filename => index.get(filename)?.encoding === "base64",
+    names: () => [...index.keys()],
     save(filename, content, deliver) {
       // WHY: 文件在封闭预览里运行，没有 bys.page；存下去用户拿到的是一个打不开页面的工具，而回答还会说它能用。
       if (/\.(html|htm)$/i.test(filename) && /\bbys\.page\b/.test(content)) throw new Error("没有保存：bys.page 只在回答里的 <app> 小程序中可用，文件里用不了。请把这段 HTML 放进 <app title=\"名字\">…</app> 直接写在回答里，不要存成文件。");
       assertArtifactFilename(filename);
 
       if (content.length > ARTIFACT_MAX_CHARS) throw new Error(`文件过大（${content.length} 字符，上限 ${ARTIFACT_MAX_CHARS}），未保存。请拆成多个文件或精简内容。`);
-      const overwritten = put(filename, content);
-      images.delete(filename);
+      const { overwritten, entry } = putMeta(filename, content, undefined, deliver);
+      if (externalStore) pending.set(filename, content);
+      else cacheText(filename, content);
 
-      if (deliver) shown.add(filename);
+      publish(filename, "saved", { content, entry }, entry.shown);
 
-      publish({ kind: "artifact", action: "saved", filename, content }, shown.has(filename));
-
-      return { overwritten, shown: shown.has(filename) };
+      return { overwritten, shown: entry.shown };
     },
     saveImage(base64, opts = { deliver: true }) {
       if (!base64) throw new Error("图片内容是空的，未保存。");
@@ -176,21 +317,27 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
         const stem = `截图-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
         filename = `${stem}.png`;
 
-        for (let n = 2; files.has(filename); n += 1) filename = `${stem}-${n}.png`;
+        for (let n = 2; index.has(filename); n += 1) filename = `${stem}-${n}.png`;
       }
 
-      const overwritten = put(filename, base64);
-      images.add(filename);
-      if (opts.deliver === true) shown.add(filename);
-      const isShown = shown.has(filename);
-      publish({ kind: "artifact", action: "saved", filename, content: base64, encoding: "base64" }, isShown);
+      const { overwritten, entry } = putMeta(filename, base64, "base64", opts.deliver === true);
+      if (externalStore) {
+        cache.delete(filename);
+        pending.set(filename, base64);
+      } else {
+        cache.set(filename, base64);
+      }
+      publish(filename, "saved", { content: base64, entry }, entry.shown);
 
-      return { filename, overwritten, shown: isShown };
+      return { filename, overwritten, shown: entry.shown };
     },
     delete(filename) {
-      if (!files.delete(filename)) return false;
-      images.delete(filename);
-      publish({ kind: "artifact", action: "deleted", filename }, shown.delete(filename));
+      const removed = index.get(filename);
+      if (!removed) return false;
+      index.delete(filename);
+      cache.delete(filename);
+      pending.delete(filename);
+      publish(filename, "deleted", {}, removed.shown);
 
       return true;
     },
@@ -242,6 +389,16 @@ export function rejectRenderImageParams(): never {
 }
 
 export async function renderImageFromProgram(store: ArtifactStore, render: ImageRenderer, params: RenderImageParams): Promise<RenderedImageReceipt> {
+  const rendered = await renderAndStoreImage(store, render, params);
+
+  return rendered.receipt;
+}
+
+async function renderAndStoreImage(
+  store: ArtifactStore,
+  render: ImageRenderer,
+  params: RenderImageParams,
+): Promise<{ receipt: RenderedImageReceipt; base64: string }> {
   const filename = params.filename.trim();
   assertArtifactFilename(filename);
   if (!/\.png$/i.test(filename)) throw new Error(`图片文件名必须以 .png 结尾：${JSON.stringify(filename)}。`);
@@ -253,7 +410,10 @@ export async function renderImageFromProgram(store: ArtifactStore, render: Image
   });
   const { overwritten, shown } = store.saveImage(rendered.base64, { filename, deliver: params.deliver === true });
 
-  return { filename, width: rendered.width, height: rendered.height, bytes: rendered.bytes, overwritten, shown };
+  return {
+    receipt: { filename, width: rendered.width, height: rendered.height, bytes: rendered.bytes, overwritten, shown },
+    base64: rendered.base64,
+  };
 }
 
 type ArtifactsToolOptions = {
@@ -291,6 +451,9 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
     ? " For visual cards, posters, whiteboard notes, diagrams, or slides that the user expects as images: use command \"render\" with a .png filename and compact offline HTML+CSS or SVG (defaults 1080×1350; zero scripts, zero network requests — inline CSS/SVG only). When you can view images, render returns the rendered PNG so you can inspect Card 1 visually before generating the rest; for a multi-card series (3+ cards), write ONE template function + compact JSON array and call browser.renderImage inside browser_run instead of repeating HTML/CSS boilerplate."
     : "";
 
+  const readStored = async (name: string): Promise<string | undefined> => (store.read ? store.read(name) : store.get(name));
+  const exists = (name: string): boolean => (store.has ? store.has(name) : store.get(name) !== undefined);
+
   const executeRender = async (
     filename: string,
     params: { source?: string; content?: string; width?: number; height?: number; scale?: number; deliver?: boolean },
@@ -301,13 +464,13 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
 
     if (!markup && typeof params.source === "string" && params.source.trim()) {
       const sourceName = params.source.trim();
-      const saved = store.get(sourceName);
-      if (saved === undefined) throw new Error(`找不到源文档 ${sourceName}。${listed()}`);
       if (store.isImage(sourceName)) throw new Error(`${sourceName} 已经是图片，不能作为 render 的源文档。`);
+      const saved = await readStored(sourceName);
+      if (saved === undefined) throw new Error(`找不到源文档 ${sourceName}。${listed()}`);
       markup = saved;
     }
     if (!markup) throw new Error("render 需要 content（HTML 或 SVG 代码）或 source（已保存的 .html/.svg 文件名）。");
-    const rendered = await renderImageFromProgram(store, opts.renderImage, { ...params, filename, content: markup });
+    const { receipt: rendered, base64 } = await renderAndStoreImage(store, opts.renderImage, { ...params, filename, content: markup });
     await store.flush?.();
     const kb = Math.max(1, Math.round(rendered.bytes / 1024));
     const note = rendered.shown
@@ -317,7 +480,7 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
 
     return {
       content: opts.modelSeesImages?.()
-        ? [{ type: "text" as const, text: summary }, { type: "image" as const, data: store.get(rendered.filename)!, mimeType: "image/png" }]
+        ? [{ type: "text" as const, text: summary }, { type: "image" as const, data: base64, mimeType: "image/png" }]
         : [{ type: "text" as const, text: summary }],
       details: rendered,
     };
@@ -358,7 +521,7 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
 
       if (store.isImage(filename) && params.command !== "delete" && params.command !== "create") {
         if (params.command === "get") {
-          const base64 = store.get(filename);
+          const base64 = opts.modelSeesImages?.() ? await readStored(filename) : undefined;
           const msg = `${filename} 是图片文件，已在会话中保存；图片内容不能当文字读取。`;
           return {
             content: base64 && opts.modelSeesImages?.()
@@ -370,17 +533,17 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
         throw new Error(`${filename} 是图片文件，不能用 ${String(params.command)} 修改；需要更新请用 render 重新渲染。`);
       }
 
-      const existing = store.get(filename);
       let text: string;
 
       switch (params.command) {
         case "create":
-          if (existing !== undefined) throw new Error(`${filename} 已存在；改动用 update 或 rewrite。`);
+          if (exists(filename)) throw new Error(`${filename} 已存在；改动用 update 或 rewrite。`);
 
           if (!params.content) throw new Error("create 需要 content。");
           text = save(filename, params.content, "已创建", params.deliver === true);
           break;
-        case "update":
+        case "update": {
+          const existing = await readStored(filename);
           if (existing === undefined) throw new Error(`找不到 ${filename}。${listed()}`);
 
           if (!params.old_str || params.new_str === undefined) throw new Error("update 需要 old_str 和 new_str。");
@@ -388,18 +551,21 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
           if (!existing.includes(params.old_str)) throw new Error(`${filename} 里找不到要替换的文字。当前全文：\n\n${existing}`);
           text = save(filename, existing.replace(params.old_str, () => params.new_str!), "已修改", params.deliver === true);
           break;
+        }
         case "rewrite":
-          if (existing === undefined) throw new Error(`找不到 ${filename}。${listed()}`);
+          if (!exists(filename)) throw new Error(`找不到 ${filename}。${listed()}`);
 
           if (!params.content) throw new Error("rewrite 需要 content。");
           text = save(filename, params.content, "已重写", params.deliver === true);
           break;
-        case "get":
+        case "get": {
+          const existing = await readStored(filename);
           if (existing === undefined) throw new Error(`找不到 ${filename}。${listed()}`);
           text = existing;
           break;
+        }
         case "delete":
-          if (existing === undefined) throw new Error(`找不到 ${filename}。${listed()}`);
+          if (!exists(filename)) throw new Error(`找不到 ${filename}。${listed()}`);
           store.delete(filename);
           text = `已删除 ${filename}。`;
           break;

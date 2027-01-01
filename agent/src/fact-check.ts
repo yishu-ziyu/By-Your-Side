@@ -5,6 +5,7 @@ import { redactCredentialText } from "../../shared/untrusted.js";
 import { parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
 import { fetchShown } from "./context-fit.js";
 import { isHostControlMessageText } from "./continue-policy.js";
+import { isToolImageRefPart } from "./tool-image-ref.js";
 
 export interface FactCheckInput {
   request: string;
@@ -108,15 +109,19 @@ type SeenMessage = { role?: string; toolName?: string; content?: unknown };
 const HOST_DATA = ["本次运行的上下文，不是用户消息", "应用状态快照，不是新用户消息"];
 
 const textOf = (content: unknown): string => typeof content === "string" ? content
-  : Array.isArray(content) ? content.map((part) => part && typeof part === "object" && (part as { type?: unknown }).type === "text" ? String((part as { text?: unknown }).text ?? "") : "").join("") : "";
+  : Array.isArray(content) ? content.map((part) => part && typeof part === "object" && (part as { type?: unknown }).type === "text" && !isToolImageRefPart(part) ? String((part as { text?: unknown }).text ?? "") : "").join("") : "";
 
-export function seenThisRun(messages: readonly SeenMessage[], request: string): { text: string; roles: Record<string, number>; images: FactImageEvidence[] } {
+export function runStartIndex(messages: readonly SeenMessage[], request: string): number {
   const key = request.trim().slice(0, 40);
-  let start = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const text = textOf(messages[i]!.content);
-    if (messages[i]!.role === "user" && key && text.includes(key) && !isHostControlMessageText(text) && !HOST_DATA.some((head) => text.startsWith(head))) { start = i; break; }
+    if (messages[i]!.role === "user" && key && text.includes(key) && !isHostControlMessageText(text) && !HOST_DATA.some((head) => text.startsWith(head))) return i;
   }
+  return 0;
+}
+
+export function seenThisRun(messages: readonly SeenMessage[], request: string): { text: string; roles: Record<string, number>; images: FactImageEvidence[] } {
+  const start = runStartIndex(messages, request);
   const roles: Record<string, number> = {};
   const images: FactImageEvidence[] = [];
   const seenImages = new Map<string, FactImageEvidence>();

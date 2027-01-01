@@ -1,48 +1,103 @@
 import { isObjectValue as isRecord } from "../../../shared/record.js";
-import {
-  createProvider, InMemoryCredentialStore,
-  type Api, type AssistantMessage, type AuthOperationOptions, type Credential, type Model, type MutableModels, type Provider,
-} from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, AuthOperationOptions, Credential, CredentialInfo, CredentialStore, Model, MutableModels, Provider } from "@earendil-works/pi-ai";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai/auth/credential-store";
+import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { registerBundledOAuthFlowLoaders } from "@earendil-works/pi-ai/auth/oauth/load";
-import { githubCopilotOAuth } from "@earendil-works/pi-ai/auth/oauth/github-copilot";
-import { kimiCodingOAuth } from "@earendil-works/pi-ai/auth/oauth/kimi-coding";
-import { openaiCodexOAuth } from "@earendil-works/pi-ai/auth/oauth/openai-codex";
-import { xaiOAuth } from "@earendil-works/pi-ai/auth/oauth/xai";
 import type { ModelPort, ModelPortObserver } from "@sideagent/agent/browser-core";
 import { isPermanentModelError, isTransientModelError, permanentModelErrorKind, retryWhenBusy, type PermanentModelErrorKind } from "../../../shared/provider-busy.js";
 import { cleanReply, cleanReplyStream } from "./clean-reply.js";
 import { NO_MODEL_TEXT, isProviderBusyError, isQuotaError } from "../../../shared/user-facing.js";
 import { FAST_MODEL_ALERT_EVENT, FAST_MODEL_ALERT_QUERY, type FastModelAlert } from "../shared/auxiliary-alert.js";
+import {
+  BROWSER_OAUTH, COMMANDCODE_BASE_URL, COMMANDCODE_FALLBACK, COMMANDCODE_PRICES, DEFAULT_MODELS, FEATURED_PROVIDERS, fetchCommandCodeModels, HIDDEN_MODELS, LOGIN_LABELS, NEEDS_EXTRA_CONFIG, OPENDESIGN_MODELS, OWN_MODEL_LIST, PROBE_TIMEOUT_MS, RETIRED_JEV_PROVIDER, STEPFUN_MODELS, STEPFUN_STEP_PLAN_BASE_URL, unpackProviderCatalog,
+  type CommandCodeListing, type ProviderChoice,
+} from "../shared/provider-catalog.js";
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { servedModelId } from "../../../shared/retired-models.js";
 import { gatedCall, gatedStream, ProviderGate, type QueuePurpose } from "./provider-gate.js";
-import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, OPENDESIGN_PROVIDER_ID, readCustomCatalog, resolveOpenDesignListings, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
+import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, OPENDESIGN_BASE_URL, OPENDESIGN_PROVIDER_ID, readCustomCatalog, resolveOpenDesignListings, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
 import { codexIdentity, readCodexCatalog } from "./codex-catalog.js";
 import { compactModelImages } from "./model-image-payload.js";
 import { listEndpoint, LISTED_THINKING_LEVELS, listedThinkingMap, readLiveModels, requestLiveModels, withLiveModels, type LiveModel } from "./live-models.js";
 import { antigravityProvider } from "./antigravity.js";
 
+export { DEFAULT_MODELS, FEATURED_PROVIDERS, PROBE_TIMEOUT_MS, type ProviderChoice };
+
 const unsupported = (name: string) => () => { throw new Error(`${name} 登录暂不支持在浏览器里完成`); };
 
 registerBundledOAuthFlowLoaders({
-  kimiCoding: () => kimiCodingOAuth, githubCopilot: () => githubCopilotOAuth, xai: () => xaiOAuth, openaiCodex: () => openaiCodexOAuth,
+  kimiCoding: () => import("@earendil-works/pi-ai/auth/oauth/kimi-coding").then((m) => m.kimiCodingOAuth),
+  githubCopilot: () => import("@earendil-works/pi-ai/auth/oauth/github-copilot").then((m) => m.githubCopilotOAuth),
+  xai: () => import("@earendil-works/pi-ai/auth/oauth/xai").then((m) => m.xaiOAuth),
+  openaiCodex: () => import("@earendil-works/pi-ai/auth/oauth/openai-codex").then((m) => m.openaiCodexOAuth),
   anthropic: unsupported("Claude 订阅"), openrouter: unsupported("OpenRouter"), radius: unsupported("Radius"),
   openaiChatGPT: unsupported("ChatGPT（OpenAI 平台）"), meta: unsupported("Meta"), googleAiUltra: unsupported("Google AI Ultra"),
 });
 
-const BROWSER_OAUTH = new Set(["kimi-coding", "github-copilot", "xai", "openai-codex"]);
+// WHY: loading each pi-ai provider on demand lets esbuild split all 43 JSON catalogs (~1.1 MB) into lazy chunks so startup only parses configured providers.
+const BUILTIN_PROVIDER_LOADERS: Readonly<Record<string, () => Promise<Provider>>> = {
+  "amazon-bedrock": () => import("@earendil-works/pi-ai/providers/amazon-bedrock").then((m) => m.amazonBedrockProvider()),
+  "ant-ling": () => import("@earendil-works/pi-ai/providers/ant-ling").then((m) => m.antLingProvider()),
+  anthropic: () => import("@earendil-works/pi-ai/providers/anthropic").then((m) => m.anthropicProvider()),
+  azure: () => import("@earendil-works/pi-ai/providers/azure").then((m) => m.azureProvider()),
+  baseten: () => import("@earendil-works/pi-ai/providers/baseten").then((m) => m.basetenProvider()),
+  cerebras: () => import("@earendil-works/pi-ai/providers/cerebras").then((m) => m.cerebrasProvider()),
+  "cloudflare-ai-gateway": () => import("@earendil-works/pi-ai/providers/cloudflare-ai-gateway").then((m) => m.cloudflareAIGatewayProvider()),
+  "cloudflare-workers-ai": () => import("@earendil-works/pi-ai/providers/cloudflare-workers-ai").then((m) => m.cloudflareWorkersAIProvider()),
+  deepseek: () => import("@earendil-works/pi-ai/providers/deepseek").then((m) => m.deepseekProvider()),
+  fireworks: () => import("@earendil-works/pi-ai/providers/fireworks").then((m) => m.fireworksProvider()),
+  "github-copilot": () => import("@earendil-works/pi-ai/providers/github-copilot").then((m) => m.githubCopilotProvider()),
+  google: () => import("@earendil-works/pi-ai/providers/google").then((m) => m.googleProvider()),
+  "google-vertex": () => import("@earendil-works/pi-ai/providers/google-vertex").then((m) => m.googleVertexProvider()),
+  groq: () => import("@earendil-works/pi-ai/providers/groq").then((m) => m.groqProvider()),
+  huggingface: () => import("@earendil-works/pi-ai/providers/huggingface").then((m) => m.huggingfaceProvider()),
+  "kimi-coding": () => import("@earendil-works/pi-ai/providers/kimi-coding").then((m) => m.kimiCodingProvider()),
+  meta: () => import("@earendil-works/pi-ai/providers/meta").then((m) => m.metaProvider()),
+  minimax: () => import("@earendil-works/pi-ai/providers/minimax").then((m) => m.minimaxProvider()),
+  "minimax-cn": () => import("@earendil-works/pi-ai/providers/minimax-cn").then((m) => m.minimaxCnProvider()),
+  mistral: () => import("@earendil-works/pi-ai/providers/mistral").then((m) => m.mistralProvider()),
+  moonshotai: () => import("@earendil-works/pi-ai/providers/moonshotai").then((m) => m.moonshotaiProvider()),
+  "moonshotai-cn": () => import("@earendil-works/pi-ai/providers/moonshotai-cn").then((m) => m.moonshotaiCnProvider()),
+  nvidia: () => import("@earendil-works/pi-ai/providers/nvidia").then((m) => m.nvidiaProvider()),
+  openai: () => import("@earendil-works/pi-ai/providers/openai").then((m) => m.openaiProvider()),
+  "openai-codex": () => import("@earendil-works/pi-ai/providers/openai-codex").then((m) => m.openaiCodexProvider()),
+  opencode: () => import("@earendil-works/pi-ai/providers/opencode").then((m) => m.opencodeProvider()),
+  "opencode-go": () => import("@earendil-works/pi-ai/providers/opencode-go").then((m) => m.opencodeGoProvider()),
+  openrouter: () => import("@earendil-works/pi-ai/providers/openrouter").then((m) => m.openrouterProvider()),
+  "qwen-token-plan": () => import("@earendil-works/pi-ai/providers/qwen-token-plan").then((m) => m.qwenTokenPlanProvider()),
+  "qwen-token-plan-cn": () => import("@earendil-works/pi-ai/providers/qwen-token-plan-cn").then((m) => m.qwenTokenPlanCnProvider()),
+  "qwen-token-plan-individual": () => import("@earendil-works/pi-ai/providers/qwen-token-plan-individual").then((m) => m.qwenTokenPlanIndividualProvider()),
+  "qwen-token-plan-individual-cn": () => import("@earendil-works/pi-ai/providers/qwen-token-plan-individual-cn").then((m) => m.qwenTokenPlanIndividualCnProvider()),
+  radius: () => import("@earendil-works/pi-ai/providers/radius").then((m) => m.radiusProvider()),
+  together: () => import("@earendil-works/pi-ai/providers/together").then((m) => m.togetherProvider()),
+  typesafe: () => import("@earendil-works/pi-ai/providers/typesafe").then((m) => m.typesafeProvider()),
+  "vercel-ai-gateway": () => import("@earendil-works/pi-ai/providers/vercel-ai-gateway").then((m) => m.vercelAIGatewayProvider()),
+  xai: () => import("@earendil-works/pi-ai/providers/xai").then((m) => m.xaiProvider()),
+  xiaomi: () => import("@earendil-works/pi-ai/providers/xiaomi").then((m) => m.xiaomiProvider()),
+  "xiaomi-token-plan-ams": () => import("@earendil-works/pi-ai/providers/xiaomi-token-plan-ams").then((m) => m.xiaomiTokenPlanAmsProvider()),
+  "xiaomi-token-plan-cn": () => import("@earendil-works/pi-ai/providers/xiaomi-token-plan-cn").then((m) => m.xiaomiTokenPlanCnProvider()),
+  "xiaomi-token-plan-sgp": () => import("@earendil-works/pi-ai/providers/xiaomi-token-plan-sgp").then((m) => m.xiaomiTokenPlanSgpProvider()),
+  zai: () => import("@earendil-works/pi-ai/providers/zai").then((m) => m.zaiProvider()),
+  "zai-coding-cn": () => import("@earendil-works/pi-ai/providers/zai-coding-cn").then((m) => m.zaiCodingCnProvider()),
+};
 
-const LOGIN_LABELS = new Map([["kimi-coding", "用 Kimi Code 账号登录"], ["xai", "用 SuperGrok 或 X Premium 登录"]]);
-
-const NEEDS_EXTRA_CONFIG = new Set(["amazon-bedrock", "google-vertex", "azure", "cloudflare-ai-gateway", "cloudflare-workers-ai", "radius"]);
-
-const RETIRED_JEV_PROVIDER = "typesafe";
-
-// WHY: these read their list another way: their own catalog request, a local program, or the list recorded at login.
-const OWN_MODEL_LIST = new Set(["openai-codex", CUSTOM_PROVIDER_ID, OPENDESIGN_PROVIDER_ID, COMMANDCODE_PROVIDER_ID, ANTIGRAVITY_ID, "github-copilot", "google-ai-ultra", RETIRED_JEV_PROVIDER, ...NEEDS_EXTRA_CONFIG]);
+// WHY: Command Code routes Anthropic-format models using a single Messages template; keeping it inline avoids loading anthropic.json during cold start.
+const COMMANDCODE_ANTHROPIC_TEMPLATE: Model<"anthropic-messages"> = {
+  id: "claude-sonnet-5-5",
+  name: "Claude Sonnet 5.5",
+  api: "anthropic-messages",
+  provider: COMMANDCODE_PROVIDER_ID,
+  baseUrl: COMMANDCODE_BASE_URL,
+  reasoning: true,
+  input: ["text", "image"],
+  cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  contextWindow: 1_000_000,
+  maxTokens: 128_000,
+  thinkingLevelMap: { minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max", off: null },
+  compat: { forceAdaptiveThinking: true, supportsTemperature: false, supportsStrictTools: true },
+};
 
 const omitCookies: typeof fetch = (input, init) => fetch(input, { ...init, credentials: "omit" });
 
@@ -58,29 +113,6 @@ export function fetchForModel(model: Pick<Model<Api>, "api"> & { baseUrl?: strin
   return omitCookies;
 }
 
-export const FEATURED_PROVIDERS: ReadonlyArray<{ id: string; label: string; defaultModel: string }> = [
-  { id: COMMANDCODE_PROVIDER_ID, label: "Command Code", defaultModel: "xiaomi/mimo-v2.6-flash" },
-  { id: STEPFUN_PROVIDER_ID, label: "阶跃星辰", defaultModel: "step-3.7-flash" },
-  { id: "opencode-go", label: "OpenCode Go", defaultModel: "mimo-v2.6-flash" },
-  { id: "zai-coding-cn", label: "智谱 GLM 编程版", defaultModel: "glm-5.3-flash" },
-  { id: "kimi-coding", label: "Kimi For Coding", defaultModel: "kimi-for-coding" },
-];
-
-const HIDDEN_MODELS = new Map<string, ReadonlySet<string>>([
-  ["openai-codex", new Set(["gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini"])],
-]);
-
-export const DEFAULT_MODELS = new Map([["openai-codex", "gpt-6-luna"]]);
-
-export interface ProviderChoice {
-  id: string;
-  name: string;
-  apiKey: boolean;
-  oauthLabel?: string;
-  models: string[];
-  liveList?: boolean;
-}
-
 function syncHash(text: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
@@ -92,14 +124,26 @@ function syncHash(text: string): string {
   return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
 }
 
-export class MirroredCredentialStore extends InMemoryCredentialStore {
-  constructor(private readonly persist: (providerId: string, credential: Credential | undefined) => Promise<void> | void) {
-    super();
-  }
+// WHY: composition over InMemoryCredentialStore avoids esbuild single-bundle __esm TDZ when dynamic provider imports also reference credential-store.
+export class MirroredCredentialStore implements CredentialStore {
+  private readonly inner = new InMemoryCredentialStore();
+
+  constructor(
+    private readonly persist: (providerId: string, credential: Credential | undefined) => Promise<void> | void,
+    private readonly onProvidersLoaded?: (providerIds: string[]) => Promise<void>,
+  ) {}
 
   private readonly loaded = new Map<string, string>();
   private readonly fingerprints = new Map<string, string>();
   private readonly watchers = new Set<(providerId: string) => void>();
+
+  read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
+    return this.inner.read(providerId, options);
+  }
+
+  list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
+    return this.inner.list(options);
+  }
 
   fingerprint(providerId: string): string {
     return this.fingerprints.get(providerId) ?? "none";
@@ -119,10 +163,10 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
   }
 
   async load(all: StoredCredentials): Promise<void> {
-    for (const { providerId } of await super.list()) {
+    for (const { providerId } of await this.inner.list()) {
       if (providerId in all) continue;
       this.loaded.delete(providerId);
-      await super.delete(providerId);
+      await this.inner.delete(providerId);
       this.noteCredential(providerId, undefined);
     }
 
@@ -132,14 +176,17 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
       // WHY: storage lags behind a login being renewed here; loading the same old copy again would bring back a spent refresh token.
       if (this.loaded.get(providerId) === stored) continue;
       this.loaded.set(providerId, stored);
-      await super.modify(providerId, async () => credential as Credential);
+      await this.inner.modify(providerId, async () => credential as Credential);
       this.noteCredential(providerId, stored);
     }
+
+    const activeIds = Object.keys(all);
+    if (activeIds.length && this.onProvidersLoaded) await this.onProvidersLoaded(activeIds);
   }
 
-  override async modify(providerId: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>, options?: AuthOperationOptions): Promise<Credential | undefined> {
-    const before = await super.read(providerId);
-    const after = await super.modify(providerId, fn, options);
+  async modify(providerId: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>, options?: AuthOperationOptions): Promise<Credential | undefined> {
+    const before = await this.inner.read(providerId);
+    const after = await this.inner.modify(providerId, fn, options);
 
     if (after !== before) {
       this.noteCredential(providerId, after ? JSON.stringify(after) : undefined);
@@ -149,9 +196,9 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
     return after;
   }
 
-  override async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
+  async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
     this.loaded.delete(providerId);
-    await super.delete(providerId, options);
+    await this.inner.delete(providerId, options);
     this.noteCredential(providerId, undefined);
     await this.persist(providerId, undefined);
   }
@@ -161,6 +208,8 @@ export interface ModelRuntime {
   sessionId: string;
   credentials: MirroredCredentialStore;
   models: MutableModels;
+  ensureProvider(providerId: string): Promise<void>;
+  ensureProviders(providerIds: Iterable<string>): Promise<void>;
   resolveModel(config: InprocModelConfig | null): Model<Api>;
   headersFor(model: Model<Api>): Record<string, string> | undefined;
   createCoreModels(selectedConfig: () => InprocModelConfig | null, fastConfig: () => InprocModelConfig | null, backupConfig: () => InprocModelConfig | null): ModelPort;
@@ -238,54 +287,15 @@ function openAICompatible(id: string, name: string, baseUrl: string, listings: r
   return { provider, models };
 }
 
-const COMMANDCODE_BASE_URL = "https://api.commandcode.ai/provider";
-
-interface CommandCodeListing { id: string; name?: string; messages: boolean; contextWindow?: number }
-
-const COMMANDCODE_FALLBACK: readonly CommandCodeListing[] = [
-  { id: "xiaomi/mimo-v2.6-flash", name: "MiMo V2.6 Flash", messages: false },
-  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", messages: true },
-];
-
-const COMMANDCODE_PRICES = new Map<string, Model<Api>["cost"]>([
-  ["xiaomi/mimo-v2.6-flash", { input: 0.14, output: 0.28, cacheRead: 0.0028, cacheWrite: 0 }],
-  ["claude-haiku-5-5", { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 }],
-]);
-
-function commandCodeListing(value: unknown): CommandCodeListing | undefined {
-  if (!isRecord(value) || typeof value.id !== "string" || !value.id) return undefined;
-  const endpoints = Array.isArray(value.supported_endpoints) ? value.supported_endpoints : [];
-  const messages = endpoints.includes("/messages");
-
-  if (!messages && !endpoints.includes("/chat/completions")) return undefined;
-
-  return {
-    id: value.id, messages,
-    ...(typeof value.name === "string" ? { name: value.name } : {}),
-    ...(typeof value.context_length === "number" && value.context_length > 0 ? { contextWindow: value.context_length } : {}),
-  };
-}
-
-async function fetchCommandCodeModels(signal?: AbortSignal): Promise<CommandCodeListing[]> {
-  const response = await omitCookies(`${COMMANDCODE_BASE_URL}/v1/models`, { signal });
-
-  if (!response.ok) throw new Error(`Command Code 模型清单返回 ${response.status}`);
-  const body: unknown = await response.json();
-  const data = isRecord(body) && Array.isArray(body.data) ? body.data : [];
-
-  return data.flatMap((item: unknown) => commandCodeListing(item) ?? []);
-}
-
 function commandCodeModel(listing: CommandCodeListing, anthropicCatalog: readonly Model<Api>[]): Model<"openai-completions" | "anthropic-messages"> | undefined {
   const cost = COMMANDCODE_PRICES.get(listing.id) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
   if (listing.messages) {
-    const template = anthropicCatalog.find((m) => m.id === listing.id) ?? anthropicCatalog.find((m) => m.id === "claude-sonnet-5-5");
-
-    if (template?.api !== "anthropic-messages") return undefined;
+    const known = anthropicCatalog.find((m) => m.id === listing.id) ?? anthropicCatalog.find((m) => m.id === "claude-sonnet-5-5");
+    const template = known?.api === "anthropic-messages" ? (known as Model<"anthropic-messages">) : COMMANDCODE_ANTHROPIC_TEMPLATE;
 
     return {
-      ...(template as Model<"anthropic-messages">), id: listing.id, name: listing.name ?? listing.id, provider: COMMANDCODE_PROVIDER_ID, baseUrl: COMMANDCODE_BASE_URL,
+      ...template, id: listing.id, name: listing.name ?? listing.id, provider: COMMANDCODE_PROVIDER_ID, baseUrl: COMMANDCODE_BASE_URL,
       cost, contextWindow: listing.contextWindow ?? template.contextWindow,
       compat: { forceAdaptiveThinking: true, supportsTemperature: false, supportsStrictTools: true },
     };
@@ -328,50 +338,86 @@ export function withoutPastThinkingBlocks(payload: unknown): unknown {
   return { ...payload, messages: messages.filter((message: unknown) => !isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content) || message.content.length > 0) };
 }
 
-const STEPFUN_MODELS = ["step-3.7-flash", "step-3.5-flash-2603", "step-5"];
-
-const STEPFUN_STEP_PLAN_BASE_URL = "https://api.stepfun.com/step_plan/v1";
-
-const OPENDESIGN_MODELS: readonly CustomCatalogModel[] = [
-  { id: "deepseek-v4.1-flash-1214", name: "DeepSeek V4.1 Flash 1214", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4.1-flash-eco-1214", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-  { id: "claude-haiku-5.5", contextWindow: 1_000_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4.1-flash", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4.1-flash-eco", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4-flash", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4-flash-vision-exp", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4-pro", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-  { id: "gpt-6-luna", contextWindow: 1_050_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "glm-5.3-flash", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "glm-5.3-flashx", contextWindow: 1_000_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "kimi-k2.7-code", contextWindow: 262_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "mimo-v2.6-flash", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "mimo-v2.6-pro", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "minimax-m3.1-flash", contextWindow: 1_000_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "hy4-preview", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-];
-
 export function createModelRuntime(persist: (providerId: string, credential: Credential | undefined) => Promise<void> | void): ModelRuntime {
-  const credentials = new MirroredCredentialStore(persist);
-  const models = builtinModels({ credentials, authContext: { env: async () => undefined, fileExists: async () => false } });
-  const findModel = models.getModel.bind(models);
-  // WHY: saved conversations and unfinished runs look models up by the id they were recorded with.
-  models.getModel = (provider: string, id: string) => findModel(provider, servedModelId(provider, id));
-  const codexProvider = models.getProvider("openai-codex");
-  const codexBuiltins = models.getModels("openai-codex");
+  const loadedBuiltins = new Set<string>();
+  const loadingBuiltins = new Map<string, Promise<void>>();
+  let codexProvider: Provider | undefined;
+  let codexBuiltins: readonly Model<Api>[] = [];
   let codexOnline = false;
   let customCatalog: CustomCatalog | null = null;
   let codexCandidates = new Map<string, Model<Api>>();
   let codexCatalogGeneration = 0;
+  let latestCodexRaw: unknown;
+  let latestLiveRaw: unknown;
+  const appliedLive = new Map<string, string>();
+  const bundled = new Map<string, Provider>();
+
+  const credentials = new MirroredCredentialStore(persist, (providerIds) => ensureProviders(providerIds));
+  const models = createModels({ credentials, authContext: { env: async () => undefined, fileExists: async () => false } });
+  const findModel = models.getModel.bind(models);
+  // WHY: saved conversations and unfinished runs look models up by the id they were recorded with.
+  models.getModel = (provider: string, id: string) => findModel(provider, servedModelId(provider, id));
+  const rawLogin = models.login.bind(models);
+  models.login = async (providerId, method, interaction, options) => {
+    await ensureProvider(providerId);
+    return rawLogin(providerId, method, interaction, options);
+  };
+  const rawGetAuth = models.getAuth.bind(models);
+  models.getAuth = (async (target: Parameters<MutableModels["getAuth"]>[0], options?: Parameters<MutableModels["getAuth"]>[1]) => {
+    const providerId = typeof target === "string" ? target : target.provider;
+    await ensureProvider(providerId);
+    return typeof target === "string" ? rawGetAuth(target, options) : rawGetAuth(target, options);
+  }) as MutableModels["getAuth"];
+
   models.setProvider(openAICompatible(STEPFUN_PROVIDER_ID, "阶跃星辰", STEPFUN_STEP_PLAN_BASE_URL, STEPFUN_MODELS).provider);
   models.setProvider(openAICompatible("inception", "Inception", "https://api.inceptionlabs.ai/v1", ["mercury-3"]).provider);
   models.setProvider(openAICompatible(OPENDESIGN_PROVIDER_ID, "OpenDesign", OPENDESIGN_BASE_URL, OPENDESIGN_MODELS).provider);
-  const anthropicCatalog = models.getModels("anthropic");
-  models.setProvider(commandCodeProvider(COMMANDCODE_FALLBACK, anthropicCatalog));
+  models.setProvider(commandCodeProvider(COMMANDCODE_FALLBACK, []));
   models.setProvider(antigravityProvider(null));
-  const bundled = new Map(models.getProviders().filter((p) => !OWN_MODEL_LIST.has(p.id)).map((p) => [p.id, p]));
-  const appliedLive = new Map<string, string>();
+  for (const p of models.getProviders()) if (!OWN_MODEL_LIST.has(p.id)) bundled.set(p.id, p);
   const sessionId = crypto.randomUUID();
+
+  function applyLiveToProvider(id: string, provider: Provider, stored: Record<string, unknown>): void {
+    const live = readLiveModels(stored[id]);
+    const mark = live.length ? JSON.stringify(live) : "";
+
+    if (mark === (appliedLive.get(id) ?? "")) return;
+    appliedLive.set(id, mark);
+    const merged = withLiveModels(provider.getModels(), live);
+    const others = (provider.getAllModels?.() ?? []).filter((model) => !provider.getModels().some((chat) => chat === model));
+    models.setProvider(live.length ? { ...provider, getModels: () => merged, getAllModels: () => [...merged, ...others] } : provider);
+  }
+
+  async function ensureProvider(providerId: string): Promise<void> {
+    if (!providerId || loadedBuiltins.has(providerId)) return;
+    const loader = BUILTIN_PROVIDER_LOADERS[providerId];
+    if (!loader) return;
+    const inflight = loadingBuiltins.get(providerId);
+    if (inflight) return inflight;
+
+    const pending = loader().then(async (provider) => {
+      loadedBuiltins.add(providerId);
+      models.setProvider(provider);
+      if (!OWN_MODEL_LIST.has(providerId)) {
+        bundled.set(providerId, provider);
+        if (isRecord(latestLiveRaw)) applyLiveToProvider(providerId, provider, latestLiveRaw);
+      }
+      if (providerId === "openai-codex") {
+        codexProvider = provider;
+        codexBuiltins = provider.getModels();
+        if (latestCodexRaw !== undefined) await applyCodexCatalog(latestCodexRaw);
+      }
+    }).finally(() => {
+      loadingBuiltins.delete(providerId);
+    });
+    loadingBuiltins.set(providerId, pending);
+    return pending;
+  }
+
+  async function ensureProviders(providerIds: Iterable<string>): Promise<void> {
+    const unique = [...new Set(providerIds)].filter((id) => id && !loadedBuiltins.has(id) && id in BUILTIN_PROVIDER_LOADERS);
+    if (unique.length) await Promise.all(unique.map(ensureProvider));
+  }
 
   function resolveModel(config: InprocModelConfig | null): Model<Api> {
     if (!config?.provider || !config.modelId) throw new Error(NO_MODEL_TEXT);
@@ -390,7 +436,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
     if (known) return withMeasuredCapability(known);
     if (config.provider === ANTIGRAVITY_ID) throw new Error("当前 Antigravity 连接没有这个模型。请在「模型与语音」刷新模型列表。");
     if (config.provider === COMMANDCODE_PROVIDER_ID) {
-      const model = commandCodeModel({ id: config.modelId, messages: config.modelId.startsWith("claude-") }, anthropicCatalog);
+      const model = commandCodeModel({ id: config.modelId, messages: config.modelId.startsWith("claude-") }, models.getModels("anthropic"));
 
       if (!model) throw new Error(`找不到模型 ${config.provider}/${config.modelId}`);
 
@@ -420,28 +466,44 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
 
   function providerChoices(): ProviderChoice[] {
     const featured = new Map(FEATURED_PROVIDERS.map((p, i) => [p.id, i]));
+    const byId = new Map<string, ProviderChoice>();
 
-    const choices = models.getProviders()
-      .filter((p) => !NEEDS_EXTRA_CONFIG.has(p.id) && p.id !== RETIRED_JEV_PROVIDER && p.id !== CUSTOM_PROVIDER_ID)
-      .map((p): ProviderChoice => ({
+    for (const entry of unpackProviderCatalog().values()) {
+      const hidden = HIDDEN_MODELS.get(entry.id);
+      const base = entry.models.length ? [...new Set([...entry.models, ...measuredModelIds(entry.id)])] : [];
+      byId.set(entry.id, {
+        id: entry.id,
+        name: FEATURED_PROVIDERS.find((f) => f.id === entry.id)?.label ?? entry.name,
+        apiKey: entry.apiKey,
+        ...(entry.oauthLabel ? { oauthLabel: entry.oauthLabel } : {}),
+        models: hidden ? base.filter((id) => !hidden.has(id)) : base,
+        liveList: entry.liveList,
+      });
+    }
+
+    for (const p of models.getProviders()) {
+      if (NEEDS_EXTRA_CONFIG.has(p.id) || p.id === RETIRED_JEV_PROVIDER || p.id === CUSTOM_PROVIDER_ID) continue;
+      byId.set(p.id, {
         id: p.id,
         name: FEATURED_PROVIDERS.find((f) => f.id === p.id)?.label ?? p.name,
         apiKey: p.id !== ANTIGRAVITY_ID && !!p.auth.apiKey,
         oauthLabel: p.id === ANTIGRAVITY_ID ? "用 Google 账号登录" : p.auth.oauth && BROWSER_OAUTH.has(p.id) ? LOGIN_LABELS.get(p.id) ?? p.auth.oauth.loginLabel ?? `用 ${p.name} 账号登录` : undefined,
         models: listedModels(p.id),
         liveList: !!listEndpoint(bundled.get(p.id)?.getModels() ?? []),
-      }));
+      });
+    }
 
-    return choices.sort((a, b) => (featured.get(a.id) ?? 99) - (featured.get(b.id) ?? 99) || a.name.localeCompare(b.name));
+    return [...byId.values()].sort((a, b) => (featured.get(a.id) ?? 99) - (featured.get(b.id) ?? 99) || a.name.localeCompare(b.name));
   }
 
   async function loadProviderModels(signal?: AbortSignal): Promise<void> {
     const listings = await fetchCommandCodeModels(signal);
 
-    if (listings.length) models.setProvider(commandCodeProvider(listings, anthropicCatalog));
+    if (listings.length) models.setProvider(commandCodeProvider(listings, models.getModels("anthropic")));
   }
 
   async function fetchLiveModels(providerId: string, signal: AbortSignal): Promise<LiveModel[] | undefined> {
+    await ensureProvider(providerId);
     const provider = bundled.get(providerId);
 
     return provider && listEndpoint(provider.getModels())
@@ -450,18 +512,10 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   }
 
   function applyLiveModels(value: unknown): void {
+    latestLiveRaw = value;
     const stored = isRecord(value) ? value : {};
 
-    for (const [id, provider] of bundled) {
-      const live = readLiveModels(stored[id]);
-      const mark = live.length ? JSON.stringify(live) : "";
-
-      if (mark === (appliedLive.get(id) ?? "")) continue;
-      appliedLive.set(id, mark);
-      const merged = withLiveModels(provider.getModels(), live);
-      const others = (provider.getAllModels?.() ?? []).filter((model) => !provider.getModels().some((chat) => chat === model));
-      models.setProvider(live.length ? { ...provider, getModels: () => merged, getAllModels: () => [...merged, ...others] } : provider);
-    }
+    for (const [id, provider] of bundled) applyLiveToProvider(id, provider, stored);
   }
 
   function applyCustomCatalog(value: unknown): void {
@@ -479,9 +533,11 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   }
 
   async function applyCodexCatalog(value: unknown): Promise<void> {
-    if (!codexProvider) return;
+    latestCodexRaw = value;
     const generation = ++codexCatalogGeneration;
     const credential = await credentials.read("openai-codex");
+    if (!codexProvider && (value || credential)) await ensureProvider("openai-codex");
+    if (!codexProvider || generation !== codexCatalogGeneration) return;
     const identity = await codexIdentity(credential as StoredCredentials[string] | undefined);
     if (generation !== codexCatalogGeneration) return;
     const catalog = readCodexCatalog(value, identity);
@@ -512,7 +568,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   }
 
   const runtime: ModelRuntime = {
-    sessionId, credentials, models, resolveModel, headersFor, providerChoices, loadProviderModels, applyCodexCatalog, applyCustomCatalog, applyOpenDesignCatalog, fetchLiveModels, applyLiveModels,
+    sessionId, credentials, models, ensureProvider, ensureProviders, resolveModel, headersFor, providerChoices, loadProviderModels, applyCodexCatalog, applyCustomCatalog, applyOpenDesignCatalog, fetchLiveModels, applyLiveModels,
     applyAntigravityCatalog: value => models.setProvider(antigravityProvider(value)),
     createCoreModels: (selectedConfig, fastConfig, backupConfig) => createCoreModelPort(runtime, selectedConfig, fastConfig, backupConfig),
   };
@@ -520,9 +576,8 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   return runtime;
 }
 
-export const PROBE_TIMEOUT_MS = 15_000;
-
 export async function probeModel(probe: ModelRuntime, config: InprocModelConfig, signal: AbortSignal): Promise<void> {
+  await probe.ensureProvider(config.provider);
   const model = probe.resolveModel(config);
   const [lowest] = thinkingProfile(model).levels;
 
@@ -835,8 +890,10 @@ function createCoreModelPort(
       const main = resolveOptional(selectedConfig());
       return !sameModelIdentity(backup, main) && isTripped(backup) ? undefined : backup;
     },
-    providerName: provider => FEATURED_PROVIDERS.find(p => p.id === provider)?.label ?? runtime.models.getProviders().find(p => p.id === provider)?.name,
+    providerName: provider => FEATURED_PROVIDERS.find(p => p.id === provider)?.label ?? runtime.models.getProviders().find(p => p.id === provider)?.name ?? unpackProviderCatalog().get(provider)?.name,
     async getAvailable(provider, options) {
+      if (provider) await runtime.ensureProvider(provider);
+      else if (selectedConfig()?.provider) await runtime.ensureProvider(selectedConfig()!.provider);
       const available = await runtime.models.getAvailable(provider, options);
       const config = selectedConfig();
 
@@ -855,6 +912,7 @@ function createCoreModelPort(
     },
     async completeSimple(model, context, options) {
       syncAuxiliaryConfigs();
+      await runtime.ensureProvider(model.provider);
       const auxiliaryFast = isAuxiliaryFast(model);
       if (auxiliaryFast && isTripped(model) && !options?.signal?.aborted) {
         const fastSkip = await runFallbackChain(model, auxiliaryFallbackChain(model), context, options, observer);

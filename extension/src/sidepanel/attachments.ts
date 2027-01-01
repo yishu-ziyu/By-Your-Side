@@ -1,4 +1,5 @@
 import { el, svgNode } from "../shared/display.js";
+import { base64ToBlob, makeImageThumbnail } from "../shared/image-thumb.js";
 import { loadFileRead } from "../shared/file-read.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { isAttachment, type Attachment, type FileAttachment, type FileFormat, type PickAttachment, type ImageAttachment } from "../../../shared/protocol.js";
@@ -67,18 +68,23 @@ interface QuoteItem {
 type TextPick = { kind: "pick"; id: string; name: string; pick: PagePick; dom: AttachmentItem["dom"] };
 type Item = AttachmentItem | FileItem | QuoteItem | TextPick;
 
+const MAX_ATTACHMENT_SCOPES = 8;
+
 interface AttachmentItem {
   kind: "image";
   id: string;
   name: string;
   mimeType: SupportedImageMime;
   dataBase64: string;
-  dataUrl: string;
+  thumbUrl?: string;
+  objectUrl?: string;
+  blobId?: string;
   circle?: number;
   note?: string;
   pick?: PagePick;
   dom: {
     tile: HTMLElement;
+    img?: HTMLImageElement;
     path: SVGPathElement | SVGRectElement;
     pText: HTMLElement;
     dismissBtn: HTMLElement;
@@ -126,33 +132,105 @@ export class AttachmentsManager {
     return token;
   }
 
+  private releaseItem(item: Item): void {
+    if (item.kind === "image" && item.objectUrl) {
+      URL.revokeObjectURL(item.objectUrl);
+      item.objectUrl = undefined;
+    }
+  }
+
+  private releaseScope(scope: string): void {
+    const existing = this.itemsByScope.get(scope);
+    if (!existing) return;
+    for (const item of existing) this.releaseItem(item);
+  }
+
+  private touchScope(scope: string): void {
+    const existing = this.itemsByScope.get(scope);
+    if (existing !== undefined) {
+      this.itemsByScope.delete(scope);
+      this.itemsByScope.set(scope, existing);
+    }
+    this.trimScopes();
+  }
+
+  private trimScopes(): void {
+    if (this.itemsByScope.size <= MAX_ATTACHMENT_SCOPES) return;
+    for (const [scope, items] of [...this.itemsByScope]) {
+      if (this.itemsByScope.size <= MAX_ATTACHMENT_SCOPES) break;
+      if (scope === this.scopeId || items.some(item => item.kind === "file" && !item.attachment)) continue;
+      this.releaseScope(scope);
+      this.reads.delete(scope);
+      this.itemsByScope.delete(scope);
+    }
+  }
+
   public forget(scope: string): void {
+    this.releaseScope(scope);
     this.reads.delete(scope);
     this.itemsByScope.delete(scope);
   }
 
   public resetAll(scope: string): void {
+    for (const key of [...this.itemsByScope.keys()]) this.releaseScope(key);
     this.reads.clear();
     this.itemsByScope.clear();
     this.restore([], scope);
   }
 
   private get items(): Item[] { return this.scopeItems(this.scopeId); }
-  private set items(items: Item[]) { this.itemsByScope.set(this.scopeId, items); }
+  private set items(items: Item[]) {
+    this.itemsByScope.delete(this.scopeId);
+    this.itemsByScope.set(this.scopeId, items);
+    this.trimScopes();
+  }
   private scopeItems(scope: string): Item[] {
     let items = this.itemsByScope.get(scope);
 
-    if (!items) { items = []; this.itemsByScope.set(scope, items); }
+    if (!items) {
+      items = [];
+      this.itemsByScope.set(scope, items);
+      this.trimScopes();
+    }
 
     return items;
   }
 
+  private attachImagePreview(item: AttachmentItem, scope: string): void {
+    const img = item.dom.img;
+    if (item.thumbUrl) {
+      if (img) img.src = item.thumbUrl;
+      return;
+    }
+    const blob = base64ToBlob(item.dataBase64, item.mimeType);
+    const objectUrl = URL.createObjectURL(blob);
+    item.objectUrl = objectUrl;
+    if (img) img.src = objectUrl;
+    void makeImageThumbnail(blob).then(thumb => {
+      if (!thumb) return;
+      const alive = this.itemsByScope.get(scope)?.includes(item);
+      if (!alive) return;
+      item.thumbUrl = thumb;
+      if (item.dom.img) item.dom.img.src = thumb;
+      if (item.objectUrl) {
+        URL.revokeObjectURL(item.objectUrl);
+        item.objectUrl = undefined;
+      }
+      this.notifyDisplayChanged(scope);
+    });
+  }
+
   public restore(attachments: Attachment[], scope: string): void {
     this.scopeId = scope;
+    this.touchScope(scope);
     this.closeMenu();
     this.stripEl.replaceChildren();
     this.quoteStripEl.replaceChildren();
-    const stillReading = this.scopeItems(scope).filter((item) => item.kind === "file" && !item.attachment);
+    const prior = this.scopeItems(scope);
+    const stillReading = prior.filter((item) => item.kind === "file" && !item.attachment);
+    for (const item of prior) {
+      if (!(item.kind === "file" && !item.attachment)) this.releaseItem(item);
+    }
     const restored = (Array.isArray(attachments) ? attachments : []).filter(isAttachment).map((att): Item => {
       if (att.type === "quote") return this.quoteItem(att, scope);
       if (att.type === "pick") return this.textPick(att, scope);
@@ -167,14 +245,16 @@ export class AttachmentsManager {
         return { kind: "file", id: att.id, name: att.name, format: att.format, attachment: att, ready: Promise.resolve(), dom };
       }
 
-      const dataUrl = `data:${att.mimeType};base64,${att.dataBase64}`;
-      const dom = this.createTileDom(att.id, att.name, dataUrl, scope);
+      const dom = this.createTileDom(att.id, att.name, att.thumbnail ?? "", scope);
       dom.tile.classList.add("complete");
       dom.pText.textContent = "100%";
       dom.path.style.strokeDashoffset = "0";
       this.stripEl.appendChild(dom.tile);
 
-      return { ...att, kind: "image", dataUrl, dom };
+      const imageItem: AttachmentItem = { ...att, kind: "image", thumbUrl: att.thumbnail, dom };
+      this.attachImagePreview(imageItem, scope);
+
+      return imageItem;
     });
     this.items = [...restored, ...stillReading];
     for (const item of stillReading) this.stripEl.appendChild(item.dom.tile);
@@ -508,7 +588,7 @@ export class AttachmentsManager {
     const id = "att_" + Math.random().toString(36).slice(2, 9);
     const safeName = name || `image_${Date.now()}.png`;
 
-    const dom = this.createTileDom(id, safeName, dataUrl, scope);
+    const dom = this.createTileDom(id, safeName, "", scope);
 
     const item: AttachmentItem = {
       kind: "image",
@@ -516,12 +596,12 @@ export class AttachmentsManager {
       name: safeName,
       mimeType,
       dataBase64,
-      dataUrl,
       dom,
     };
 
     if (pick) item.pick = pick;
     this.scopeItems(scope).push(item);
+    this.attachImagePreview(item, scope);
 
     if (scope === this.scopeId) {
       this.stripEl.appendChild(dom.tile);
@@ -536,18 +616,18 @@ export class AttachmentsManager {
     return item;
   }
 
-  private createTileDom(id: string, name: string, dataUrl: string, scope = this.scopeId): AttachmentItem["dom"] {
+  private createTileDom(id: string, name: string, src: string, scope = this.scopeId): AttachmentItem["dom"] {
     const tile = document.createElement("div");
     tile.className = "tile-56 tile-landing";
     tile.dataset.id = id;
 
     const img = document.createElement("img");
     img.className = "tile-img";
-    img.src = dataUrl;
+    if (src) img.src = src;
     img.alt = name;
     tile.appendChild(img);
 
-    return this.addTileControls(tile, id, scope, 56, "移除该附件");
+    return { ...this.addTileControls(tile, id, scope, 56, "移除该附件"), img };
   }
 
   private addTileControls(tile: HTMLElement, id: string, scope: string, width: number, title: string): AttachmentItem["dom"] {
@@ -618,6 +698,7 @@ export class AttachmentsManager {
 
     if (!item) return;
 
+    this.releaseItem(item);
     item.dom.tile.classList.add("removing");
     this.updateVisibility(scope);
     this.notifyDisplayChanged(scope);
@@ -626,6 +707,7 @@ export class AttachmentsManager {
 
   public clear(): void {
     for (const item of this.items) {
+      this.releaseItem(item);
       item.dom.tile.remove();
     }
 
@@ -641,6 +723,10 @@ export class AttachmentsManager {
       if (item.kind === "quote") return [item.attachment];
       if (item.kind === "pick") return [{ type: "pick", id: item.id, name: item.name, pick: item.pick }];
       const attachment: ImageAttachment = { type: "image", id: item.id, name: item.name, mimeType: item.mimeType, dataBase64: item.dataBase64 };
+
+      if (item.thumbUrl) attachment.thumbnail = item.thumbUrl;
+
+      if (item.blobId) attachment.blobId = item.blobId;
 
       if (item.note) attachment.note = item.note;
 
@@ -731,7 +817,7 @@ export class AttachmentsManager {
       if (hasPick(item)) {
         const number = picks.length > 1 ? `${picks.indexOf(item.pick) + 1}. ` : "";
 
-        return { id: item.id, name: `${number}${item.pick.title}`, detail: pickDetail(item.pick), state: "ready", imageUrl: item.kind === "image" ? item.dataUrl : undefined, text: item.pick.text, pick: item.pick };
+        return { id: item.id, name: `${number}${item.pick.title}`, detail: pickDetail(item.pick), state: "ready", imageUrl: item.kind === "image" ? (item.thumbUrl ?? item.objectUrl) : undefined, text: item.pick.text, pick: item.pick };
       }
 
       if (item.kind === "image") {
@@ -740,7 +826,7 @@ export class AttachmentsManager {
           name: item.name,
           detail: item.circle ? `圈选图片 · 圈 ${item.circle}` : "图片 · 已读",
           state: "ready",
-          imageUrl: item.dataUrl,
+          imageUrl: item.thumbUrl ?? item.objectUrl,
         };
       }
 

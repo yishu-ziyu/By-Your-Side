@@ -1,4 +1,5 @@
-import { readArtifact } from "../shared/durable-store.js";
+import { readArtifact, readArtifactBlob, readArtifactMeta } from "../shared/durable-store.js";
+import { base64ByteLength, base64ToBlob, base64ToBytes, makeImageThumbnail } from "../shared/image-thumb.js";
 import type { AgentUiEvent } from "../../../shared/protocol.js";
 import { downloadBlob } from "../shared/display.js";
 import { fillInput } from "./fill-input.js";
@@ -18,31 +19,32 @@ export const lookup = (table: Record<string, string>, ext: string): string | und
 
 export const extensionOf = (filename: string) => filename.slice(filename.lastIndexOf(".") + 1).toLowerCase();
 
-export function bytesOf(base64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(base64);
-  const out = new Uint8Array(binary.length);
+export const bytesOf = base64ToBytes;
 
-  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
-
-  return out;
+function formatBytes(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(bytes < 10_240 ? 1 : 0)} KB`;
 }
 
-function sizeLabel(content: string, encoding?: "base64"): string {
-  const bytes = encoding === "base64" ? Math.floor((content.length * 3) / 4) - (content.endsWith("==") ? 2 : content.endsWith("=") ? 1 : 0) : new TextEncoder().encode(content).length;
+function sizeLabel(bytes: number | undefined, content?: string, encoding?: "base64"): string {
+  if (bytes !== undefined) return formatBytes(bytes);
+  const text = content ?? "";
+  const estimated = encoding === "base64" ? base64ByteLength(text) : new TextEncoder().encode(text).length;
 
-  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(bytes < 10_240 ? 1 : 0)} KB`;
+  return formatBytes(estimated);
 }
 
 export const mimeOf = (filename: string): string => lookup(MIME, extensionOf(filename)) ?? "text/plain";
 
-export type ArtifactViewItem = { filename: string; content: string; encoding?: "base64" };
+export type ArtifactViewItem =
+  | { filename: string; content: string; encoding?: "base64" }
+  | { filename: string; conversationId: string; encoding?: "base64"; revision: number };
 
 export const VIEW_KEY_PREFIX = "artifactView:";
 
 export function download(filename: string, content: string, encoding?: "base64"): void {
   const ext = extensionOf(filename);
 
-  const body = encoding === "base64" ? new Blob([bytesOf(content)], { type: mimeOf(filename) })
+  const body = encoding === "base64" ? base64ToBlob(content, mimeOf(filename))
     : new Blob([ext === "csv" ? `\uFEFF${content}` : content], { type: `${mimeOf(filename)};charset=utf-8` });
 
   downloadBlob(body, filename);
@@ -52,8 +54,16 @@ type Card = {
   root: HTMLElement;
   meta: HTMLElement;
   buttons: HTMLButtonElement[];
-  content: string;
+  filename: string;
+  conversationId: string;
+  inlineContent?: string;
   encoding?: "base64";
+  bytes?: number;
+  thumbnail?: string;
+  expandedObjectUrl?: string;
+  expandToken: number;
+  thumbToken: number;
+  version: number;
   viewKey: string;
   opened: boolean;
   previewToggle: HTMLButtonElement;
@@ -70,7 +80,11 @@ export class ArtifactCards {
   reset(): void {
     this.generation += 1;
 
-    for (const card of this.cards.values()) this.closeInline(card);
+    for (const card of this.cards.values()) {
+      this.closeInline(card);
+      this.releaseImage(card);
+      card.inlineContent = undefined;
+    }
 
     this.cards.clear(); this.touched.clear(); this.revisions.clear();
   }
@@ -81,16 +95,24 @@ export class ArtifactCards {
   ) {}
 
   apply(event: ArtifactEvent): void {
-    const revision = (this.revisions.get(event.filename) ?? 0)+1;
-    this.revisions.set(event.filename,revision);
+    const revision = (this.revisions.get(event.filename) ?? 0) + 1;
+    this.revisions.set(event.filename, revision);
     const conversation = this.conversation(), generation = this.generation;
 
-    if(event.action === "saved" && event.content === undefined) {
-      void readArtifact(conversation,event.filename).then(item => {
-        if(this.generation !== generation || this.conversation() !== conversation || this.revisions.get(event.filename) !== revision)return;
-
-        if(item)this.apply({...event,...item});
-      }).catch(error => console.error("文件读取失败",error));
+    if (event.action === "saved" && event.content === undefined && event.bytes === undefined) {
+      void readArtifactMeta(conversation, event.filename).then(meta => {
+        if (this.generation !== generation || this.conversation() !== conversation || this.revisions.get(event.filename) !== revision) return;
+        if (meta) {
+          this.apply({
+            ...event,
+            ...(meta.encoding ? { encoding: meta.encoding } : {}),
+            bytes: meta.bytes,
+            chars: meta.chars,
+            ...(meta.lines !== undefined ? { lines: meta.lines } : {}),
+            ...(meta.thumbnail ? { thumbnail: meta.thumbnail } : {}),
+          });
+        }
+      }).catch(error => console.error("文件读取失败", error));
 
       return;
     }
@@ -100,6 +122,9 @@ export class ArtifactCards {
     if (event.action === "deleted") {
       if (!existing) return;
       this.closeInline(existing);
+      this.releaseImage(existing);
+      existing.inlineContent = undefined;
+      existing.thumbnail = undefined;
       existing.root.dataset.deleted = "true";
       existing.meta.textContent = "已删除";
 
@@ -115,19 +140,25 @@ export class ArtifactCards {
       return;
     }
 
-    const content = event.content ?? "";
-    const card = existing ?? this.create(event.filename);
+    const card = existing ?? this.create(event.filename, conversation);
     this.touched.add(event.filename);
-    const contentChanged = card.content !== content || card.encoding !== event.encoding;
-    card.content = content;
+    const isImage = event.encoding === "base64";
+    const hadContent = card.version > 0;
+    card.version += 1;
+    card.conversationId = conversation;
     card.encoding = event.encoding;
+    card.bytes = event.bytes ?? (event.content !== undefined ? (isImage ? base64ByteLength(event.content) : new TextEncoder().encode(event.content).length) : card.bytes);
+    // WHY: 折叠卡片绝不常驻数 MB 图片 Base64；仅在非持久化/内联文本事件时暂留文本正文。
+    card.inlineContent = !isImage && event.content !== undefined ? event.content : undefined;
+    if (event.thumbnail) card.thumbnail = event.thumbnail;
+    else if (!isImage) card.thumbnail = undefined;
     card.root.dataset.deleted = "false";
-    this.preview(card, contentChanged);
+    this.preview(card, hadContent, isImage ? event.content : undefined);
 
     for (const button of card.buttons) button.disabled = false;
 
     if (card.opened) void this.share(event.filename, card);
-    card.meta.textContent = `${event.encoding === "base64" ? "图片" : lookup(KIND_LABEL, extensionOf(event.filename)) ?? "文件"} · ${sizeLabel(content, event.encoding)}`;
+    card.meta.textContent = `${isImage ? "图片" : lookup(KIND_LABEL, extensionOf(event.filename)) ?? "文件"} · ${sizeLabel(card.bytes, event.content, event.encoding)}`;
   }
 
   settleAfterTurn(): void {
@@ -140,7 +171,7 @@ export class ArtifactCards {
     this.touched.clear();
   }
 
-  private create(filename: string) {
+  private create(filename: string, conversationId: string) {
     const root = document.createElement("div");
     root.className = "artifact-card";
     root.dataset.filename = filename;
@@ -179,13 +210,16 @@ export class ArtifactCards {
     const inlineRoot = document.createElement("div");
     inlineRoot.className = "artifact-inline-root";
     inlineRoot.hidden = true;
-    const card: Card = { root, meta, previewToggle, inlineToggle, inlineRoot,
-      buttons: [open, button, previewToggle, inlineToggle], content: "",
-      viewKey: `${VIEW_KEY_PREFIX}${crypto.randomUUID()}`, opened: false };
+    const card: Card = {
+      root, meta, previewToggle, inlineToggle, inlineRoot,
+      filename, conversationId, expandToken: 0, thumbToken: 0, version: 0,
+      buttons: [open, button, previewToggle, inlineToggle],
+      viewKey: `${VIEW_KEY_PREFIX}${crypto.randomUUID()}`, opened: false,
+    };
     open.addEventListener("click", () => void this.open(filename, card));
-    button.addEventListener("click", () => download(filename, card.content, card.encoding));
+    button.addEventListener("click", () => void this.downloadCard(card));
     inlineToggle.addEventListener("click", () => {
-      if (card.inlineRoot.hidden) this.openInline(card);
+      if (card.inlineRoot.hidden) void this.openInline(card);
       else this.closeInline(card);
     });
     previewToggle.addEventListener("click", () => {
@@ -194,6 +228,8 @@ export class ArtifactCards {
       previewToggle.setAttribute("aria-expanded", String(expanded));
       previewToggle.textContent = expanded ? "收起" : "展开";
       previewToggle.title = previewToggle.textContent;
+      if (expanded) void this.expandImage(card);
+      else this.collapseImage(card);
     });
     root.append(info, open, button, inlineToggle, previewToggle, inlineRoot);
     this.cards.set(filename, card);
@@ -202,10 +238,79 @@ export class ArtifactCards {
     return card;
   }
 
-  private preview(card: Card, contentChanged: boolean): void {
+  private releaseImage(card: Card): void {
+    card.expandToken += 1;
+    card.thumbToken += 1;
+    if (card.expandedObjectUrl) {
+      URL.revokeObjectURL(card.expandedObjectUrl);
+      card.expandedObjectUrl = undefined;
+    }
+  }
+
+  private collapseImage(card: Card): void {
+    card.expandToken += 1;
+    const img = card.root.querySelector<HTMLImageElement>(".artifact-preview");
+    if (img) {
+      if (card.thumbnail) img.src = card.thumbnail;
+      else img.removeAttribute("src");
+    }
+    if (card.expandedObjectUrl) {
+      URL.revokeObjectURL(card.expandedObjectUrl);
+      card.expandedObjectUrl = undefined;
+    }
+  }
+
+  private async expandImage(card: Card): Promise<void> {
+    const token = ++card.expandToken;
+    const generation = this.generation;
+    const stored = await readArtifactBlob(card.conversationId, card.filename).catch(() => undefined);
+    if (!stored || this.generation !== generation || card.expandToken !== token || card.root.dataset.expanded !== "true") return;
+    const url = URL.createObjectURL(stored.blob);
+    const img = card.root.querySelector<HTMLImageElement>(".artifact-preview");
+    if (!img) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    if (card.expandedObjectUrl) URL.revokeObjectURL(card.expandedObjectUrl);
+    card.expandedObjectUrl = url;
+    img.src = url;
+  }
+
+  private async loadThumbnail(card: Card, img: HTMLImageElement, inlineBase64?: string): Promise<void> {
+    const token = ++card.thumbToken;
+    const generation = this.generation;
+    let blob: Blob | undefined;
+    let thumb: string | undefined;
+
+    if (inlineBase64) {
+      blob = base64ToBlob(inlineBase64, mimeOf(card.filename));
+      thumb = await makeImageThumbnail(blob);
+    } else {
+      const stored = await readArtifactBlob(card.conversationId, card.filename).catch(() => undefined);
+      if (!stored) return;
+      blob = stored.blob;
+      thumb = stored.thumbnail ?? await makeImageThumbnail(stored.blob);
+    }
+
+    if (this.generation !== generation || card.thumbToken !== token) return;
+    if (thumb) {
+      card.thumbnail = thumb;
+      if (card.root.dataset.expanded !== "true") img.src = thumb;
+      return;
+    }
+    // WHY: 无 Canvas 环境下退回 ObjectURL 展示缩略图，并在收起或切会话时统一 revoke，避免拼接数 MB data: URL。
+    if (blob && card.root.dataset.expanded !== "true") {
+      const url = URL.createObjectURL(blob);
+      if (card.expandedObjectUrl) URL.revokeObjectURL(card.expandedObjectUrl);
+      card.expandedObjectUrl = url;
+      img.src = url;
+    }
+  }
+
+  private preview(card: Card, contentChanged: boolean, inlineImageBase64?: string): void {
     const old = card.root.querySelector<HTMLImageElement>(".artifact-preview");
     card.previewToggle.hidden = card.encoding !== "base64";
-    const html = card.encoding !== "base64" && ["html", "htm"].includes(extensionOf(card.root.dataset.filename ?? ""));
+    const html = card.encoding !== "base64" && ["html", "htm"].includes(extensionOf(card.filename));
     const live = html && !card.inlineRoot.hidden;
 
     if (live && contentChanged && !card.inlineRoot.querySelector(".artifact-inline-stale")) {
@@ -219,32 +324,64 @@ export class ArtifactCards {
     card.inlineToggle.hidden = !html;
 
     if (card.encoding !== "base64") {
+      this.releaseImage(card);
       old?.remove();
       card.root.dataset.kind = html ? "interactive-html" : "file";
 
       return;
     }
 
-    const filename = card.root.dataset.filename ?? "";
     card.root.dataset.kind = "image";
     const img = old ?? document.createElement("img");
     img.className = "artifact-preview";
-    img.alt = filename;
+    img.alt = card.filename;
     img.title = "点击查看大图";
-    img.src = `data:${mimeOf(filename)};base64,${card.content}`;
 
     if (!old) {
-      img.addEventListener("click", () => void this.open(filename, card));
+      img.addEventListener("click", () => void this.open(card.filename, card));
       card.root.prepend(img);
+    }
+
+    if (card.root.dataset.expanded === "true") {
+      void this.expandImage(card);
+      return;
+    }
+
+    if (card.thumbnail) {
+      if (card.expandedObjectUrl) {
+        URL.revokeObjectURL(card.expandedObjectUrl);
+        card.expandedObjectUrl = undefined;
+      }
+      img.src = card.thumbnail;
+    } else {
+      void this.loadThumbnail(card, img, inlineImageBase64);
     }
   }
 
-  private openInline(card: Card): void {
-    if (card.encoding || !["html", "htm"].includes(extensionOf(card.root.dataset.filename ?? ""))) return;
+  private async downloadCard(card: Card): Promise<void> {
+    if (card.inlineContent !== undefined && card.encoding !== "base64") {
+      download(card.filename, card.inlineContent, card.encoding);
+      return;
+    }
+    const stored = await readArtifactBlob(card.conversationId, card.filename).catch(() => undefined);
+    if (!stored) return;
+    if (extensionOf(card.filename) === "csv" && stored.encoding !== "base64") {
+      const text = await stored.blob.text();
+      downloadBlob(new Blob([`\uFEFF${text}`], { type: `${mimeOf(card.filename)};charset=utf-8` }), card.filename);
+      return;
+    }
+    downloadBlob(stored.blob, card.filename);
+  }
+
+  private async openInline(card: Card): Promise<void> {
+    if (card.encoding || !["html", "htm"].includes(extensionOf(card.filename))) return;
+    const generation = this.generation;
+    const htmlContent = card.inlineContent ?? (await readArtifact(card.conversationId, card.filename).catch(() => undefined))?.content;
+    if (htmlContent === undefined || this.generation !== generation || this.cards.get(card.filename) !== card) return;
     this.closeInline(card);
     const frame = document.createElement("iframe");
     frame.className = "artifact-inline-frame";
-    frame.title = `${card.root.dataset.filename ?? "网页"} · 独立交互预览`;
+    frame.title = `${card.filename} · 独立交互预览`;
     frame.setAttribute("sandbox", "allow-scripts");
     frame.setAttribute("referrerpolicy", "no-referrer");
     const feedback = document.createElement("div");
@@ -277,7 +414,7 @@ export class ArtifactCards {
       if ("artifactSandbox" in data && data.artifactSandbox === "ready") {
         if (ready) return;
         ready = true;
-        frame.contentWindow?.postMessage({ html: card.content }, "*");
+        frame.contentWindow?.postMessage({ html: htmlContent }, "*");
 
         return;
       }
@@ -310,7 +447,10 @@ export class ArtifactCards {
   }
 
   private share(filename: string, card: Card): Promise<void> {
-    const item: ArtifactViewItem = card.encoding ? { filename, content: card.content, encoding: card.encoding } : { filename, content: card.content };
+    // WHY: 新标签页查看器直接读 IDB Blob，只经 session storage 传轻量指针，不再把数 MB Base64 写进 chrome.storage.session。
+    const item: ArtifactViewItem = card.inlineContent !== undefined && card.encoding !== "base64"
+      ? { filename, content: card.inlineContent }
+      : { filename, conversationId: card.conversationId, ...(card.encoding ? { encoding: card.encoding } : {}), revision: card.version };
 
     return chrome.storage.session.set({ [card.viewKey]: item });
   }
@@ -319,6 +459,6 @@ export class ArtifactCards {
     await this.share(filename, card);
     card.opened = true;
     const id = card.viewKey.slice(VIEW_KEY_PREFIX.length);
-    await chrome.tabs.create({ url: chrome.runtime.getURL(`artifact-viewer.html?id=${encodeURIComponent(id)}&name=${encodeURIComponent(filename)}`) });
+    await chrome.tabs.create({ url: chrome.runtime.getURL(`artifact-viewer.html?id=${encodeURIComponent(id)}&conv=${encodeURIComponent(card.conversationId)}&name=${encodeURIComponent(filename)}`) });
   }
 }

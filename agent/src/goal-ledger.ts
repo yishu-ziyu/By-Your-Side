@@ -13,6 +13,7 @@ import { readsBehind } from "./goal-evidence.js";
 import { citationEvidence } from './answer-sources.js';
 import { isHostControlMessageText } from './continue-policy.js';
 import { fetchShown, RUN_CONTEXT_HEADER } from './context-fit.js';
+import { isToolImageRefPart } from './tool-image-ref.js';
 
 function replyCards(text: string): NonNullable<GoalCheckInput["replyCards"]> {
   return splitAnswer(text).flatMap(part => ("card" in part && part.card ? [part.card] : []))
@@ -43,7 +44,7 @@ function* extractRestoredTexts(messages: ReadonlyArray<{ role: string; toolName?
     if (message.role !== "toolResult" && message.role !== "user") continue;
     const content = message.content;
     const text = typeof content === "string" ? content : Array.isArray(content)
-      ? content.map((part: unknown) => part && typeof part === "object" && "text" in part && typeof part.text === "string" ? part.text : "").join("\n") : "";
+      ? content.map((part: unknown) => part && typeof part === "object" && "text" in part && typeof part.text === "string" && !isToolImageRefPart(part) ? part.text : "").join("\n") : "";
     if (!text || (message.role === "user" && isHostControlMessageText(text))) continue;
     const shown = message.toolName === "fetch" ? fetchShown(text) : text;
     // WHY: redactCredentialText only masks alphanumeric tokens containing digits; skipping it on digit-free restored text avoids cloning strings while keeping word pairs identical.
@@ -54,7 +55,7 @@ function* extractRestoredTexts(messages: ReadonlyArray<{ role: string; toolName?
 function firstFailureText(result: unknown): string {
   if (!result || typeof result !== "object" || !("content" in result) || !Array.isArray(result.content)) return "";
   for (const block of result.content) {
-    if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string") return block.text.slice(0, 500);
+    if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string" && !isToolImageRefPart(block)) return block.text.slice(0, 500);
   }
   return "";
 }
