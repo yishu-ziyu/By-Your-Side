@@ -299,9 +299,9 @@ export function readInPage(kind: "ref" | "css", ref: number | null, selector: st
       if(visibleLayout(element.nodeType===3 ? element.parentElement : el)){
         data.layoutText=element.nodeType===3?textContent:maskValue(String(el.innerText??textContent));
         const docBody=el.ownerDocument?.body;
-        const docTextLen=docBody?String(docBody.innerText??docBody.textContent??'').trim().length:0;
-        const elTextLen=data.layoutText.trim().length;
-        if(el===docBody||el===el.ownerDocument?.documentElement||(docTextLen>0&&elTextLen>=docTextLen*0.85))data.coversDocument=true;
+        const docText=docBody?String(docBody.innerText??docBody.textContent??'').trim():'';
+        const elText=data.layoutText.trim();
+        if(el===docBody||el===el.ownerDocument?.documentElement||(docText.length>0&&elText===docText))data.coversDocument=true;
       }
       else data.unrendered=true;
     }
