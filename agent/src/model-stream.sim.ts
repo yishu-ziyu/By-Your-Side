@@ -213,6 +213,30 @@ test("超长上下文(>64k chars)禁止双发竞速；短文本附带单张截�
   assert.equal(launches, 2, "短文本 + 单张截图仍允许正常对冲");
   t.mock.timers.tick(7_000);
   await imgDone;
+
+  // WHY: pi-durable 的 system 消息同时含 content/sections 与 ~60 KB 静态 toolsAdded；常规短提问不应被重复计数或静态工具 schema 误判超长而关闭对冲。
+  const withStaticTools = {
+    tools: Array.from({ length: 30 }, (_, i) => ({ name: `tool_${i}`, description: "d".repeat(1_500) })),
+    messages: [
+      {
+        role: "system",
+        content: "p".repeat(29_000),
+        sections: { lead: "p".repeat(29_000) },
+        toolsAdded: Array.from({ length: 40 }, (_, i) => ({ name: `tool_${i}`, description: "d".repeat(1_500) })),
+        timestamp: Date.now(),
+      },
+      { role: "user", content: "你好，切换验收", timestamp: Date.now() },
+    ],
+  };
+  assert.ok(estimateContextChars(withStaticTools) < HEDGE_MAX_CONTEXT_CHARS);
+  resetHedgeBackoff();
+  launches = 0;
+  const toolOut = stream(model, withStaticTools as never, {});
+  const toolDone = toolOut.result();
+  t.mock.timers.tick(8_000);
+  assert.equal(launches, 2, "带完整静态工具定义与 pi-durable system sections 的正常短提问仍允许正常对冲");
+  t.mock.timers.tick(7_000);
+  await toolDone;
   resetHedgeBackoff();
 });
 
