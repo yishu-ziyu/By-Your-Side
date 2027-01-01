@@ -667,3 +667,21 @@ test("overlapping targets (#p and its descendant #s) normalize cleanly into a si
   await restore();
   assert.equal(outer.textContent, "Inside outside");
 });
+
+test("container with direct text alongside nested paragraph translates both distinct blocks without dropping the nested paragraph", async () => {
+  const nested = h("p", {}, "Important nested paragraph");
+  const box = h("div", { id: "selected" }, "Introduction", nested);
+  installFakePage(h("body", {}, box));
+
+  const { receipt, restore } = await runScopedTranslation(
+    { url: location.href, targets: ["#selected"] },
+    "bilingual",
+    text => `译：${text}`,
+  );
+  assert.equal(receipt.remaining, 0);
+  assert.equal(receipt.translated, 2);
+  assert.ok(box.textContent.includes("译：Introduction"));
+  assert.ok(nested.textContent.includes("译：Important nested paragraph"));
+  await restore();
+  assert.equal(box.textContent, "IntroductionImportant nested paragraph");
+});

@@ -526,12 +526,13 @@ export function translationInPage(
       }
     }
 
-    // WHY: normalize combined target/quote entries into non-overlapping text-node ownership so syncBlocks never ping-pongs competing blocks.
+    // WHY: normalize combined target/quote entries into non-overlapping text-node ownership only when another entry actually covers the same text nodes (never drop a nested <p> owning distinct text nodes inside a <div> with direct text).
     for (const [el, saved] of [...scope.targets]) {
       const subsumed = [...scope.targets.entries()].some(([otherEl, otherSaved]) =>
         otherEl !== el
         && otherSaved.length >= saved.length
-        && (containsAcrossShadow(otherEl, el) || (otherSaved.length > saved.length && saved.every(s => otherSaved.some(o => o.node === s.node)))),
+        && saved.every(s => otherSaved.some(o => o.node === s.node))
+        && (otherSaved.length > saved.length || containsAcrossShadow(otherEl, el)),
       );
       if (subsumed) scope.targets.delete(el);
     }
