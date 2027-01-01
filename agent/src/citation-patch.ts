@@ -2,6 +2,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { isRecord } from "../../shared/record.js";
 import type { AnswerSource } from "../../shared/answer-source.js";
 import { citationEvidence } from "./answer-sources.js";
+import { citeTags } from "../../shared/answer-references.js";
 import type { CitationFix } from "./goal-verdict.js";
 import { parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
 
@@ -41,10 +42,10 @@ export async function patchCitations(host: SideCallHost, model: Model<Api>, answ
     const anchor = reply.citations.find(entry => entry.index === index)?.anchor?.trim();
     if (!anchor || anchor === item.anchor || /["<>]/.test(anchor)) return null;
     const isProse = item.node.startsWith("prose:");
-    const tags = [...patched.matchAll(/<cite\b[^>]*>/g)].filter(([tag]) => (isProse ? !/\bnode=/.test(tag) : tag.includes(`node="${item.node}"`)) && tag.includes(`source="${item.ref}"`) && tag.includes(`anchor="${item.anchor}"`));
+    const tags = citeTags(patched).filter(tag => (isProse ? !tag.attrs.has("node") : tag.attrs.get("node") === item.node) && tag.attrs.get("source") === item.ref && tag.attrs.get("anchor") === item.anchor);
     const tag = tags[0];
     if (!tag || tags.length !== 1) return null;
-    patched = patched.slice(0, tag.index) + tag[0].replace(`anchor="${item.anchor}"`, () => `anchor="${anchor}"`) + patched.slice(tag.index + tag[0].length);
+    patched = patched.slice(0, tag.start) + tag.raw.replace(/(\sanchor\s*=\s*)("[^"]*"|'[^']*')/, (_all, name: string) => `${name}"${anchor}"`) + patched.slice(tag.end);
   }
 
   const after = citationEvidence(patched, sources).items;

@@ -1,5 +1,6 @@
 import { wallTime, type SourcePage, type SourceRequest, type VisitResult } from "../shared/source-visit.js";
-import { AnswerSourceTurns, capturedCite, type AnswerSourceMap } from "../../../shared/answer-source.js";
+import { AnswerSourceTurns, capturedCite, capturedExcerpt, type AnswerSourceMap } from "../../../shared/answer-source.js";
+import { isSourceName, sentenceAt, sentenceBefore, trailsStatement, WRAPPERS } from "../../../shared/cite-position.js";
 import { extractClaimQuotes } from "../../../shared/citation-match.js";
 
 export const sourceTurns = new AnswerSourceTurns();
@@ -404,11 +405,71 @@ function hostOf(url: string): string {
   try { return new URL(url).host.replace(/^www\./, ""); } catch { return sourceLabel(url); }
 }
 
-function claimOf(link: HTMLElement): string {
-  const block = (link.closest("p,li,td,th,blockquote") ?? link).cloneNode(true) as HTMLElement;
-  block.querySelectorAll(".source-fav").forEach(node => node.remove());
+// WHY: 链接前后的字按和正文出处同一套规则读；同段别的来源链接和图标不算正文。
+function textAround(link: Element, others: ReadonlySet<Element> = new Set()): { before: string; after: string } {
+  const block = link.closest("p,li,td,th,blockquote,h1,h2,h3,h4,h5,h6") ?? link.parentElement ?? link;
+  const read = (place: (range: Range) => void): string => {
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    place(range);
+    const piece = document.createElement("div");
+    piece.append(range.cloneContents());
+    piece.querySelectorAll(".source-fav").forEach(node => node.remove());
+    piece.querySelectorAll("br").forEach(node => node.replaceWith("\n"));
+    for (const node of piece.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+      if ([...others].some(other => other.getAttribute("href") === node.getAttribute("href") && other.textContent === node.textContent)) node.remove();
+    }
+    return piece.textContent ?? "";
+  };
 
-  return block.textContent ?? "";
+  return { before: read(range => range.setEndBefore(link)), after: read(range => range.setStartAfter(link)) };
+}
+
+// WHY: 和正文出处同一判定；地址本身当链接字时要让用户看见地址。
+function isTrailingSource(link: HTMLAnchorElement, others: ReadonlySet<Element>): boolean {
+  if (link.classList.contains("cite-mark")) return true;
+  const name = link.textContent?.trim() ?? "";
+  if (!name || name.includes("://") || !isSourceName(name)) return false;
+  let { before, after } = textAround(link, others);
+  before = before.replace(/[、，,;； \t]+$/, "");
+  after = after.replace(/^[、，,;； \t]+/, "");
+  const closer = WRAPPERS[before.at(-1) ?? ""];
+  if (closer && after.startsWith(closer)) { before = before.slice(0, -1); after = after.slice(1); }
+
+  return trailsStatement(before, after);
+}
+
+// WHY: 来源链接只能按它所在那一句里的引语找原句，不能从整段里挑一句当成链接名指的地方。
+function claimOf(link: HTMLElement): string {
+  const { before, after } = textAround(link);
+
+  return link.classList.contains("cite-mark") ? sentenceBefore(before) : sentenceAt(before, link.textContent ?? "", after);
+}
+
+function markHover(claim: string, url: string, sources: AnswerSourceMap, fallback: string): string {
+  for (const quote of extractClaimQuotes(claim)) {
+    for (const source of sources.values()) {
+      if (sourcePageKey(source.from) !== sourcePageKey(url)) continue;
+      const match = capturedCite({ source: source.id, anchor: quote }, sources);
+      if (match) return `回原页核对：${capturedExcerpt(match).text}`;
+    }
+  }
+
+  return `回原页核对：${fallback}`;
+}
+
+function showAsMark(link: HTMLAnchorElement, hover: string): void {
+  const prev = link.previousSibling;
+  const next = link.nextSibling;
+  if (prev instanceof Text && next instanceof Text) {
+    const closer = WRAPPERS[prev.data.trimEnd().at(-1) ?? ""];
+    if (closer && next.data.startsWith(closer)) { prev.data = prev.data.trimEnd().slice(0, -1); next.data = next.data.slice(1); }
+  }
+  if (prev instanceof Text) prev.data = prev.data.trimEnd();
+  link.classList.add("prose-cite", "cite-mark");
+  link.replaceChildren();
+  link.title = hover;
+  link.setAttribute("aria-label", hover);
 }
 
 export function attachAnswerSources(answer: HTMLElement, sources: readonly UserDeliverySourceRef[] | undefined): void {
@@ -486,11 +547,22 @@ export function attachAnswerSources(answer: HTMLElement, sources: readonly UserD
     }).catch(() => undefined);
   }
 
-  for (const link of answer.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+  const linked = [...answer.querySelectorAll<HTMLAnchorElement>("a[href]")].flatMap(link => {
     const entry = keyed.get(sourcePageKey(link.href) ?? "");
+    return entry ? [{ link, entry }] : [];
+  });
+  const links = new Set<Element>(linked.map(item => item.link));
+  const trailing = new Set(linked.filter(({ link }) => isTrailingSource(link, links)).map(item => item.link));
 
-    if (!entry) continue;
+  for (const { link, entry } of linked) {
     link.onclick = (ev) => { ev.preventDefault(); void openAnswerSource(link, entry.source, claimOf(link), ev); };
+
+    if (trailing.has(link)) {
+      if (link.classList.contains("cite-mark")) continue;
+      const claim = sentenceBefore(textAround(link, links).before);
+      showAsMark(link, markHover(claim, entry.source.url, sourcesForAnswer(answer), `${entry.label} · ${entry.host}`));
+      continue;
+    }
 
     const glyph = siteGlyph(entry.source.url, entry.host);
     glyph.classList.add("source-fav");

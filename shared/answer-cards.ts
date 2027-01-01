@@ -1,5 +1,5 @@
-import { bindReferences, collectReferences, type References, type ReferenceBlock } from "./answer-references.js";
-import { resolveDiagramCite, stripProseCites, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
+import { bindReferences, citeTags, collectReferences, type References, type ReferenceBlock } from "./answer-references.js";
+import { resolveDiagramCite, stripProseCites, stripTrailingSourceLinks, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
 import { bareSketchesEnd, sketchClaim, sketchesMarkdown, takeSketches, type SketchGroup } from "./answer-sketch.js";
 
 export type RowSource = { tab: string; find: string };
@@ -562,9 +562,10 @@ function bareDiagram(text: string, start: number): Omit<CardSpan, "tag"> {
 export function diagramCitationEnd(text: string, start: number): { end: number; writing: boolean } {
   let end = start;
   for (;;) {
-    const cite = /^\s*<cite\b[^>]*?(?:\/>|>[\s\S]*?<\/cite>)/.exec(text.slice(end));
+    const space = /^\s*/.exec(text.slice(end))![0].length;
+    const cite = citeTags(text.slice(end + space))[0];
 
-    if (cite) { end += cite[0].length; continue; }
+    if (cite?.start === 0 && cite.closed) { end += space + cite.end; continue; }
     const rest = text.slice(end);
     const writing = /^\s*<(?:c(?:i(?:t(?:e)?)?)?)?$|^\s*<cite\b/.test(rest) && /\S/.test(rest);
 
@@ -750,11 +751,11 @@ export function hasAnswerSketch(text: string): boolean {
   return text.includes("<sketch") && splitAnswer(text).some(part => "card" in part && part.card?.blocks.some(block => block.kind === "sketches"));
 }
 
-export function answerSpeech(text: string): string {
-  if (!MAY_HAVE_CARD.test(text) && !text.includes("{=") && !text.includes("<cite")) return text;
+export function answerSpeech(text: string, read?: ReadonlyArray<{ url: string }>): string {
+  if (!MAY_HAVE_CARD.test(text) && !text.includes("{=") && !text.includes("<cite")) return stripTrailingSourceLinks(text, read);
   const parts = splitAnswer(text);
   const cards = parts.flatMap((p) => ("card" in p && p.card ? [p.card] : []));
-  const prose = parts.map((p) => ("prose" in p ? stripProseCites(resolveProse(p.prose, cards)) : "")).join("").replace(/\n{3,}/g, "\n\n").trim();
+  const prose = stripTrailingSourceLinks(parts.map((p) => ("prose" in p ? stripProseCites(resolveProse(p.prose, cards)) : "")).join(""), read).replace(/\n{3,}/g, "\n\n").trim();
 
   return prose || cards.map(card => {
     const results = card.formulas ? card.blocks.flatMap(block => block.kind === "stats" ? block.items.filter(stat => stat.computed !== undefined).map(stat => `${stat.label} ${stat.value}`) : []) : [];
@@ -795,7 +796,10 @@ export function answerMarkdown(text: string, sources?: AnswerSourceMap): string 
     }
   }), c.source ? `来源：${c.source}` : ""].filter(Boolean).join("\n\n");
 
-  return parts.map((p) => ("prose" in p ? stripProseCites(resolveProse(p.prose, cards)) : p.card ? `\n\n${md(p.card)}\n\n` : "")).join("").replace(/\n{3,}/g, "\n\n").trim();
+  // WHY: 手里有原文时和显示用同一判定，屏幕上还是字的，复制出来也在。
+  const verifies = sources && ((cite: { source: string; anchor: string }) => !!resolveDiagramCite(cite, sources)?.url);
+
+  return parts.map((p) => ("prose" in p ? stripProseCites(resolveProse(p.prose, cards), verifies) : p.card ? `\n\n${md(p.card)}\n\n` : "")).join("").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export type CardPreview = { title: string; rows: Array<{ label: string; value?: string; tag?: string }>; more: number };

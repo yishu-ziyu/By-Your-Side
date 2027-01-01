@@ -79,7 +79,7 @@ function idleSpeech(snapshot: TaskProgressSnapshot, view: ReturnType<typeof proj
   const delivery = snapshot.conversationContext?.latestDelivery;
 
   if (snapshot.runId && delivery && (delivery.kind === 'finding' || delivery.kind === 'reply') && delivery.runId === snapshot.runId && delivery.text.trim()) {
-    return answerSpeech(snapshot.goalCheck?.status === 'done' ? delivery.text : deliveryTextWithNote(delivery)).trim();
+    return answerSpeech(snapshot.goalCheck?.status === 'done' ? delivery.text : deliveryTextWithNote(delivery), delivery.sources).trim();
   }
 
   if (snapshot.runId && result && result.runId === snapshot.runId && result.source === 'assistant_output' && typeof result.text === 'string' && result.text.trim()) {

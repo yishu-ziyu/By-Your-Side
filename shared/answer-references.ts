@@ -8,6 +8,27 @@ const ATTRIBUTE = /(?<=^|[\s"'])([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 // SAFETY: 去掉控制字符和文字方向控制符，免得示意里的字看起来和实际内容不一样。
 export const clean = (text: string) => text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim();
 
+export type CiteTag = { raw: string; start: number; end: number; attrs: Map<string, string>; wellFormed: boolean; label: string; closed: boolean };
+
+// WHY: 正文里的出处标记只在这里认一次。显示、复制、核对、纠错各写一套匹配时，自闭合和空标记有的漏出源码、有的被整个吞掉。
+export function citeTags(prose: string): CiteTag[] {
+  // WHY: 从左到右扫：标记外的行内代码是示例，引号里 anchor 的反引号属于标记本身。
+  const inline = /(?<!\x60)(?<ticks>\x60+)(?!\x60)[^\n]*?(?<!\x60)\k<ticks>(?!\x60)/;
+  const token = new RegExp([CITE.source, inline.source].join("|"), "g");
+  const out: CiteTag[] = [];
+  for (let match = token.exec(prose); match; match = token.exec(prose)) {
+    const [raw, attrs, label] = match;
+    if (attrs === undefined) continue;
+    const selfClosed = attrs.endsWith("/");
+    const paired = !selfClosed && label !== undefined && label.length <= 120 && !label.includes("\n");
+    const length = paired ? raw.length : prose.indexOf(">", match.index + 5 + attrs.length) + 1 - match.index;
+    token.lastIndex = match.index + length;
+    const parsed = attributes(attrs);
+    out.push({ raw: prose.slice(match.index, token.lastIndex), start: match.index, end: token.lastIndex, attrs: parsed.values, wellFormed: parsed.wellFormed, label: paired ? label : "", closed: selfClosed || paired });
+  }
+  return out;
+}
+
 export function attributes(source: string): { values: Map<string, string>; wellFormed: boolean } {
   const values = new Map<string, string>();
   let repeated = false;

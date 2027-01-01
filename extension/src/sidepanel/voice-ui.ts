@@ -525,7 +525,7 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
         currentDeliveryKind = delivery.kind;
       }
 
-      setAnswer(answerSpeech(delivery.text));
+      setAnswer(answerSpeech(delivery.text, delivery.sources));
       setSources(delivery.sources ?? delivery.facts?.sources ?? []);
     }
   };

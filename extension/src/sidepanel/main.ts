@@ -4995,7 +4995,7 @@ function handleUserDelivery(delivery: UserDelivery): void {
     const previous = resultByConversation.get(cid);
     const facts = delivery.facts;
     resultByConversation.set(cid, {
-      summary: answerSpeech(delivery.text).trim().slice(0, 160),
+      summary: answerSpeech(delivery.text, delivery.sources).trim().slice(0, 160),
       remaining: facts ? facts.remaining.map((item) => item.description) : previous?.remaining ?? [],
       unknown: facts ? facts.remaining.some((item) => item.status === "unknown") : previous?.unknown ?? false,
     });
