@@ -296,7 +296,13 @@ export function readInPage(kind: "ref" | "css", ref: number | null, selector: st
       return rendered;
     };
     if(layout || properties.length === 0){
-      if(visibleLayout(element.nodeType===3 ? element.parentElement : el))data.layoutText=element.nodeType===3?textContent:maskValue(String(el.innerText??textContent));
+      if(visibleLayout(element.nodeType===3 ? element.parentElement : el)){
+        data.layoutText=element.nodeType===3?textContent:maskValue(String(el.innerText??textContent));
+        const docBody=el.ownerDocument?.body;
+        const docTextLen=docBody?String(docBody.innerText??docBody.textContent??'').trim().length:0;
+        const elTextLen=data.layoutText.trim().length;
+        if(el===docBody||el===el.ownerDocument?.documentElement||(docTextLen>0&&elTextLen>=docTextLen*0.85))data.coversDocument=true;
+      }
       else data.unrendered=true;
     }
 
@@ -483,7 +489,7 @@ export async function readElement(
     const { secret: _secret, layoutText, unrendered: _unrendered, early, editable: _editable, textContent: _rawText, ...data } = result;
     const note = [data.note, _unrendered && "元素当前未显示，未返回显示文字；需要原始 DOM 文字时请用 properties:['textContent']。", early && "网页还没加载完，这里的内容可能还会变。"].filter(Boolean).join(' ');
 
-    return { ...data, ...(layoutText !== undefined ? { text: layoutText } : {}), ...(note ? { note } : {}) };
+    return { ...data, ...(layoutText !== undefined ? { text: layoutText, truncated: false as const } : {}), ...(note ? { note } : {}) };
 
   } catch (error) {
     throw typedReadElementError(error);

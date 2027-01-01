@@ -116,29 +116,30 @@ function messageText(content: unknown): string {
   return content.map(part => part && typeof part === "object" && (part as { type?: unknown }).type === "text" ? String((part as { text?: unknown }).text ?? "") : "").join("\n");
 }
 
-function structuredTruncation(details: unknown): { truncated: boolean; complete: boolean; summary?: string; url?: string } {
-  if (!details || typeof details !== "object") return { truncated: false, complete: false };
+function structuredTruncation(details: unknown): { truncated: boolean; complete: boolean; coversDocument: boolean; summary?: string; url?: string } {
+  if (!details || typeof details !== "object") return { truncated: false, complete: false, coversDocument: false };
   const d = details as Record<string, unknown>;
   const url = typeof d.url === "string" ? normalizeSourceUrl(d.url) : undefined;
+  const coversDocument = d.coversDocument === true;
   if (typeof d.totalChars === "number" && typeof d.text === "string") {
-    if (d.totalChars > d.text.length) return { truncated: true, complete: false, summary: `text truncated (${d.text.length} of ${d.totalChars} chars)`, url };
-    if (d.totalChars === d.text.length && d.text.length > 0 && d.truncated !== true) return { truncated: false, complete: true, url };
+    if (d.totalChars > d.text.length) return { truncated: true, complete: false, coversDocument: false, summary: `text truncated (${d.text.length} of ${d.totalChars} chars)`, url };
+    if (d.totalChars === d.text.length && d.text.length > 0 && d.truncated !== true) return { truncated: false, complete: true, coversDocument, url };
   }
   if (typeof d.total === "number" && Array.isArray(d.elements)) {
-    if (d.total > d.elements.length) return { truncated: true, complete: false, summary: `elements truncated (${d.elements.length} of ${d.total})`, url };
-    if (d.total === d.elements.length && d.truncated !== true) return { truncated: false, complete: true, url };
+    if (d.total > d.elements.length) return { truncated: true, complete: false, coversDocument: false, summary: `elements truncated (${d.elements.length} of ${d.total})`, url };
+    if (d.total === d.elements.length && d.truncated !== true) return { truncated: false, complete: true, coversDocument, url };
   }
   if (typeof d.totalLines === "number" && typeof d.shownLines === "number") {
-    if (d.totalLines > d.shownLines) return { truncated: true, complete: false, summary: `lines truncated (${d.shownLines} of ${d.totalLines} lines)`, url };
-    if (d.totalLines === d.shownLines && d.truncated !== true) return { truncated: false, complete: true, url };
+    if (d.totalLines > d.shownLines) return { truncated: true, complete: false, coversDocument: false, summary: `lines truncated (${d.shownLines} of ${d.totalLines} lines)`, url };
+    if (d.totalLines === d.shownLines && d.truncated !== true) return { truncated: false, complete: true, coversDocument, url };
   }
   if (typeof d.totalBytes === "number" && typeof d.readBytes === "number" && d.totalBytes > d.readBytes) {
-    return { truncated: true, complete: false, summary: `response truncated (${d.readBytes} of ${d.totalBytes} bytes)`, url };
+    return { truncated: true, complete: false, coversDocument: false, summary: `response truncated (${d.readBytes} of ${d.totalBytes} bytes)`, url };
   }
-  if (typeof d.omitted === "number" && d.omitted > 0) return { truncated: true, complete: false, summary: `${d.omitted} items omitted`, url };
-  if (d.truncated === true) return { truncated: true, complete: false, summary: "tool result marked truncated", url };
-  if (d.truncated === false) return { truncated: false, complete: true, url };
-  return { truncated: false, complete: false, url };
+  if (typeof d.omitted === "number" && d.omitted > 0) return { truncated: true, complete: false, coversDocument: false, summary: `${d.omitted} items omitted`, url };
+  if (d.truncated === true) return { truncated: true, complete: false, coversDocument: false, summary: "tool result marked truncated", url };
+  if (d.truncated === false) return { truncated: false, complete: true, coversDocument, url };
+  return { truncated: false, complete: false, coversDocument, url };
 }
 
 function textTruncation(text: string): string | null {
@@ -233,7 +234,7 @@ function collectUnresolvedTruncations(
   for (const message of messages) {
     if (message.role !== "toolResult" && message.role !== "user") continue;
     const text = messageText(message.content);
-    const meta = message.role === "toolResult" ? structuredTruncation(message.details) : { truncated: false, complete: false, url: undefined };
+    const meta = message.role === "toolResult" ? structuredTruncation(message.details) : { truncated: false, complete: false, coversDocument: false, url: undefined };
 
     let scanText = text;
     if (message.role === "user") {
@@ -275,9 +276,14 @@ function collectUnresolvedTruncations(
       const summary = meta.summary ?? textReason ?? "truncated read";
       resolvedKeys.delete(key);
       unresolved.set(key, { key, summary, ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}) });
-    } else if (message.role === "toolResult" && meta.complete) {
+    } else if (message.role === "toolResult" && (meta.complete || meta.coversDocument)) {
       unresolved.delete(key);
       resolvedKeys.add(key);
+      if (meta.coversDocument && meta.url) {
+        const pageKey = `url:${meta.url}`;
+        unresolved.delete(pageKey);
+        resolvedKeys.add(pageKey);
+      }
     }
   }
 

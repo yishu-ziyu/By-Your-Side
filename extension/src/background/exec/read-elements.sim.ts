@@ -143,3 +143,25 @@ test("嵌套的无布局容器内直接文字仍可读", async () => {
   const reply=readInPage("css",null,null,[],el as unknown as Element,null,"",true,(()=>null) as never);
   assert.ok(reply.ok && reply.data.layoutText==="显示给用户的文字",JSON.stringify(reply));
 });
+
+test("readInPage 仅在覆盖文档主体时标记 coversDocument，单读标题不误标", async () => {
+  const heading = h("h1", {}, "Build #99");
+  const mainLog = h("main", {}, "step 1 ok\n".repeat(40));
+  const body = h("body", {}, heading, mainLog);
+  setupReadElementsMock(body);
+  Object.assign(globalThis, { Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 } });
+  const ownerDoc = { location: { href: "https://ci.example/runs/99" }, body, documentElement: document.documentElement };
+  Object.assign(heading, { ownerDocument: ownerDoc });
+  Object.assign(mainLog, { ownerDocument: ownerDoc });
+  Object.assign(body, { ownerDocument: ownerDoc });
+  const { readInPage } = await import("./read-element.js");
+
+  const headingReply = readInPage("css", null, null, [], heading as unknown as Element, null, "", true, (() => null) as never);
+  assert.ok(headingReply.ok && headingReply.data.coversDocument === undefined, "只读 h1 标题不得标记 coversDocument");
+
+  const mainReply = readInPage("css", null, null, [], mainLog as unknown as Element, null, "", true, (() => null) as never);
+  assert.ok(mainReply.ok && mainReply.data.coversDocument === true, "读满页面主体容器应标记 coversDocument");
+
+  const bodyReply = readInPage("css", null, null, [], body as unknown as Element, null, "", true, (() => null) as never);
+  assert.ok(bodyReply.ok && bodyReply.data.coversDocument === true, "读 body 应标记 coversDocument");
+});

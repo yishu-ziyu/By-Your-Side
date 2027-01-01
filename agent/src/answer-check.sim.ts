@@ -272,6 +272,51 @@ test("截断守卫：日志被截断却做全量清单声明时零模型成本�
   assert.equal(unrelatedHeadingRead.checked.length, 0, "同 URL 仅 read_element 读标题后截断守卫必须仍生效");
   assert.deepEqual(unrelatedHeadingRead.results.map(item => item.status), ["continue"]);
   assert.equal(unrelatedHeadingRead.prompts.length, 1);
+
+  // WHY: 真实 read_element 读满整页主体（返回 coversDocument: true 且输出未被二次截断）应准确解除原页面截断记录。
+  const fullDocumentRead = await runCheck({
+    goal,
+    goalPage: { title: "Build Log", url: logUrl },
+    pages: [page("line 1..120", logUrl)],
+    messages: [
+      { role: "user", content: `${goal}\n\n[FRESH PAGE OBSERVATION: Build Log (${logUrl})]\n<page-content url="${logUrl}">line 1..49</page-content>\n[This is the first 12000 of 45000 characters of the page's main text. Read further with snapshot or read_element only if the question needs a later part.]` },
+      {
+        role: "toolResult",
+        toolName: "read_element",
+        toolCallId: "tc-full-body",
+        isError: false,
+        details: { url: logUrl, target: "body", tagName: "BODY", text: "line 1..120 complete", coversDocument: true },
+        content: [{ type: "text", text: "line 1..120 complete" }],
+      },
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: fullClaimReply }] },
+    ],
+    checks: [{ status: "done" }],
+  });
+  assert.equal(fullDocumentRead.checked.length, 1, "真实 read_element 返回 coversDocument: true 时应解除原整页截断记录");
+  assert.deepEqual(fullDocumentRead.results.map(item => item.status), ["done"]);
+  assert.equal(fullDocumentRead.prompts.length, 0);
+
+  // WHY: 即使 details 含 coversDocument: true，若外层消息体仍被截断则不得解除截断守卫。
+  const truncatedBodyRead = await runCheck({
+    goal,
+    goalPage: { title: "Build Log", url: logUrl },
+    pages: [page("line 1..49", logUrl)],
+    messages: [
+      { role: "user", content: `${goal}\n\n[FRESH PAGE OBSERVATION: Build Log (${logUrl})]\n<page-content url="${logUrl}">line 1..49</page-content>\n[This is the first 12000 of 45000 characters of the page's main text. Read further with snapshot or read_element only if the question needs a later part.]` },
+      {
+        role: "toolResult",
+        toolName: "read_element",
+        toolCallId: "tc-trunc-body",
+        isError: false,
+        details: { url: logUrl, target: "body", tagName: "BODY", text: "line 1..49", truncated: false, coversDocument: true },
+        content: [{ type: "text", text: "line 1..49\n[Showing the first 4000 of 45000 characters; the rest is not in this message.]" }],
+      },
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: fullClaimReply }] },
+    ],
+    checks: [{ status: "done" }],
+  });
+  assert.equal(truncatedBodyRead.checked.length, 0, "外层工具输出仍带截断提示时不得被 coversDocument 解除守卫");
+  assert.deepEqual(truncatedBodyRead.results.map(item => item.status), ["continue"]);
 });
 
 test("规则条款一手源核查：仅看社区二手讨论贴就下确定性资格结论时拦截；核查官方条款或注明局限后放行", async () => {
