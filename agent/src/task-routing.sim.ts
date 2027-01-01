@@ -111,25 +111,19 @@ test('fastRouteTaskInput immediately aborts a single live task on unambiguous st
   assert.deepEqual(plan.parts[0]!.spans, [[0, 1]]);
 });
 
-test('fastRouteTaskInput immediately steers a single actively running task on explicit corrections', () => {
+test('fastRouteTaskInput immediately steers a single actively running task on pure output-format directives', () => {
   const soloRunning = [task('t1', 'running')];
   const withHistory = [task('old', 'completed'), task('t1', 'running')];
 
   for (const text of [
-    '改一下：只列出英文名称。',
-    '只看免费的',
     '换成英文',
     '用中文回答',
-    '再加一列价格',
-    '不要表格，用列表',
-    '日期改成 5 月 1 日',
-    '把第一项去掉',
-    '精简一点，200字以内',
+    '用表格',
+    '用列表',
+    '不要表格',
+    '精简一点',
     '详细一点',
-    '按价格从低到高排',
-    'only free plans',
     'make it shorter',
-    'change date to May 1',
     'use bullet points',
     'in English',
     'no tables',
@@ -139,11 +133,17 @@ test('fastRouteTaskInput immediately steers a single actively running task on ex
   }
 });
 
-test('fastRouteTaskInput defers ambiguous, multi-task, quoted, interrogative, paused or new-goal inputs to the model', () => {
+test('fastRouteTaskInput defers standalone action requests, ambiguous, multi-task, quoted, interrogative, paused or new-goal inputs to the model', () => {
   const soloRunning = [task('t1', 'running')];
   const twoLive = [task('t1', 'running'), task('t2', 'paused')];
 
   for (const text of [
+    'Add a calendar event for tomorrow',
+    'Remove the old file from Google Drive',
+    'change my password',
+    '加上一条明天的日程',
+    '去掉网盘里的旧文件',
+    '把明天的会议改到周五',
     '不要停',
     '别停',
     '别取消',
@@ -178,10 +178,10 @@ test('fastRouteTaskInput defers ambiguous, multi-task, quoted, interrogative, pa
     assert.equal(fastRouteTaskInput(text, soloRunning), null, `should defer: ${text}`);
   }
 
-  assert.equal(fastRouteTaskInput('只看免费的', soloRunning, true), null, 'quoted attachment stays on model');
+  assert.equal(fastRouteTaskInput('用中文', soloRunning, true), null, 'quoted attachment stays on model');
   assert.equal(fastRouteTaskInput('停', twoLive), null, 'multi-task stop stays on model');
-  assert.equal(fastRouteTaskInput('只看免费的', twoLive), null, 'multi-task steer stays on model');
-  assert.equal(fastRouteTaskInput('只看免费的', [task('t1', 'paused')]), null, 'paused task steer stays on model');
-  assert.equal(fastRouteTaskInput('只看免费的', [task('t1', 'waiting')]), null, 'waiting task steer stays on model');
+  assert.equal(fastRouteTaskInput('用中文', twoLive), null, 'multi-task steer stays on model');
+  assert.equal(fastRouteTaskInput('用中文', [task('t1', 'paused')]), null, 'paused task steer stays on model');
+  assert.equal(fastRouteTaskInput('用中文', [task('t1', 'waiting')]), null, 'waiting task steer stays on model');
   assert.equal(fastRouteTaskInput('停', [task('t1', 'completed')]), null, 'no live task');
 });
