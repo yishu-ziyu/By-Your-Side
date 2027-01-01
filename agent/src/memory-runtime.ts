@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import { endOfLocalDay, localDateOf, MEMORY_KIND_LABEL, memoryHostOfUrl, memoryTaskUrl, usableOnHost, withinValidity, validLocalDate, validMemoryText, type MemoryEntry, type MemoryScope, type MemoryValidity } from "../../shared/memory.js";
 import type { NudgeMemory } from "../../shared/nudge.js";
 import { BROWSE_HABIT_DAYS, BROWSE_HABIT_LIMIT, type BrowseDay, type BrowseHabit } from "../../shared/browse-habits.js";
+import { filterBrowsingDays } from "../../shared/browse-habits-filter.js";
 import type { AgentUiEvent, PageContext } from "../../shared/protocol.js";
 import { validTaskLabel, type TaskHistoryEntry } from "../../shared/task-history.js";
 import { extractHostMemoryRefs, hostMemoryBlock, hostMemorySources, memoryFingerprint, scrubHostMemory, taskFingerprint } from "./memory-injection.js";
@@ -305,6 +306,7 @@ interface MemoryToolResult {
 
 
 const browsedByStore = new WeakMap<MemoryStore, Map<string, BrowseHabit>>();
+const browseDigestByStore = new WeakMap<MemoryStore, { digest: string; habits: BrowseHabit[] }>();
 
 export class MemoryRuntime {
   onRecord?: (type: "memory_decision" | "memory_context" | "memory_ask_decision" | "turn_review", data: MemoryRecord) => void;
@@ -1142,19 +1144,33 @@ export class MemoryRuntime {
 
   async noticeBrowsing(days: BrowseDay[], dismissed: string[]): Promise<BrowseHabit[]> {
     if (!this.complete || !days.length || this.paused()) return [];
+    const filtered = filterBrowsingDays(days);
+    if (!filtered.days.length) return [];
     const doc = docFor(habitDocs, this.store);
     const known = Object.entries((await loadHabits(doc)).state.habits).slice(-50).map(([key, habit]) => ({ key, habit: habit.text }));
+    const payload = JSON.stringify({ days: filtered.days, known });
+    const cached = browseDigestByStore.get(this.store);
+    if (cached && cached.digest === payload) {
+      const asked = (await loadHabits(doc)).state.habits;
+      return cached.habits.map(item => {
+        const next: BrowseHabit = { ...item };
+        if (dismissed.includes(item.key)) delete next.ready;
+        else next.ready = item.days.length >= BROWSE_HABIT_DAYS && !asked[item.key]?.closed;
+        if (!dismissed.includes(item.key)) this.browsed.set(item.key, next);
+        return next;
+      });
+    }
     let reply: unknown;
 
     try {
-      const raw = await this.complete(BROWSE_HABIT_PROMPT, JSON.stringify({ days, known }), AbortSignal.timeout(BROWSE_HABIT_TIMEOUT_MS), "browse_habits");
+      const raw = await this.complete(BROWSE_HABIT_PROMPT, payload, AbortSignal.timeout(BROWSE_HABIT_TIMEOUT_MS), "browse_habits");
       reply = JSON.parse(raw);
     } catch {
       return [];
     }
 
     const list = reply && typeof reply === "object" && "habits" in reply && Array.isArray(reply.habits) ? reply.habits as unknown[] : [];
-    const hostsByDay = new Map(days.map(d => [d.day, new Set(d.hosts.map(host => host.toLowerCase()))]));
+    const hostsByDay = new Map(filtered.days.map(d => [d.day, new Set(d.hosts.map(host => host.toLowerCase()))]));
     const found: BrowseHabit[] = [];
 
     for (const item of list.slice(0, BROWSE_HABIT_LIMIT)) {
@@ -1175,6 +1191,7 @@ export class MemoryRuntime {
       found.push({ key, habit, hosts, days: proven, times });
     }
 
+    browseDigestByStore.set(this.store, { digest: payload, habits: found.map(item => ({ ...item })) });
     const asked = (await loadHabits(doc)).state.habits;
 
     for (const item of found) {

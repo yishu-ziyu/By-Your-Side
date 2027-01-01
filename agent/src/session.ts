@@ -89,6 +89,7 @@ import type { ProgramStep } from "./browser-program.js";
 import type { MemoryStore } from "./memory-store.js";
 import { MEMORY_ASK_EXPIRED, MemoryAskClosed, MemoryRuntime, type MemoryAskAnswer } from "./memory-runtime.js";
 import { judgeNudge, type NudgeVerdict } from "./nudge.js";
+import { checkNudgeGate } from "../../shared/nudge-gate.js";
 import type { BrowseDay, BrowseHabit } from "../../shared/browse-habits.js";
 import type { Nudge, NudgeContext, NudgeMemory } from "../../shared/nudge.js";
 import { checkGoal, GOAL_CHECK_BOOKKEEPING_TOOLS, severalAsks, type GoalCheckFile, type GoalCheckInput } from "./goal-check.js";
@@ -296,9 +297,14 @@ export class BrowserAgentSession {
   }
 
   async routeTaskInput(text: string, tasks: readonly import('../../shared/task-record.js').TaskRecord[], whole = false): Promise<import('./task-routing.js').TaskRoutingStep[]> {
+    const { TASK_ROUTING_PROMPT, fastRouteTaskInput, firstRouting, parseTaskRouting, taskInputClauses } = await import('./task-routing.js');
+    const local = fastRouteTaskInput(text, tasks, whole);
+    if (local) {
+      this.runTrace.record('task_routing_fast', { action: local[0]!.action, steps: local.length });
+      return local;
+    }
     const host = this.sideHost(), model = this.session?.model;
     if (!host || !model) throw new Error('模型暂不可用，未分派任务。');
-    const { TASK_ROUTING_PROMPT, firstRouting, parseTaskRouting, taskInputClauses } = await import('./task-routing.js');
     const settled = new AbortController();
     const judge = (judged: typeof model, effort?: 'low') => sideJudgment(host, judged, {
       purpose: 'task_routing', systemPrompt: TASK_ROUTING_PROMPT, signal: settled.signal, effort,
@@ -2607,15 +2613,21 @@ return;}
   }
 
   async judgeNudge(context: NudgeContext, signal?: AbortSignal): Promise<Nudge | null> {
+    const memories = await this.memoryRuntime?.nudgeMemories(context.page.url) ?? [];
+    const canTranslate = isPluginOn(this.plugins(), "translation");
+    const gate = checkNudgeGate(context, { memories, canTranslate });
+    if (!gate.allow) {
+      this.runTrace?.record("nudge_verdict", { title: context.page.title, url: context.page.url, recent: context.recent.length, verdict: "gated", reason: gate.reason });
+      return null;
+    }
     const model = this.modelRuntime?.fastModel?.() ?? this.session?.model;
 
     if (!model || !this.session) throw new Error("当前模型不可用");
     const sessionId = `${this.session.sessionId}-nudge`;
-    const memories = await this.memoryRuntime?.nudgeMemories(context.page.url) ?? [];
 
     const onVerdict = (verdict: NudgeVerdict) => this.runTrace?.record("nudge_verdict", { title: context.page.title, url: context.page.url, recent: context.recent.length, ...verdict });
 
-    return judgeNudge(this.sideHost()!, model, context, { memories, sessionId, canTranslate: isPluginOn(this.plugins(), "translation"), headers: opencodeSessionHeaders(model, sessionId), onVerdict, ...(signal ? { signal } : {}) });
+    return judgeNudge(this.sideHost()!, model, context, { memories, sessionId, canTranslate, headers: opencodeSessionHeaders(model, sessionId), onVerdict, ...(signal ? { signal } : {}) });
   }
 
   async validateNudgeMemory(memory: Pick<NudgeMemory, "id" | "version">, url: string): Promise<boolean> {
