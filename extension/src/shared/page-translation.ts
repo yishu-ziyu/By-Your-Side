@@ -526,6 +526,16 @@ export function translationInPage(
       }
     }
 
+    // WHY: normalize combined target/quote entries into non-overlapping text-node ownership so syncBlocks never ping-pongs competing blocks.
+    for (const [el, saved] of [...scope.targets]) {
+      const subsumed = [...scope.targets.entries()].some(([otherEl, otherSaved]) =>
+        otherEl !== el
+        && otherSaved.length >= saved.length
+        && (containsAcrossShadow(otherEl, el) || (otherSaved.length > saved.length && saved.every(s => otherSaved.some(o => o.node === s.node)))),
+      );
+      if (subsumed) scope.targets.delete(el);
+    }
+
     if (state && !stale && (
       command.language && command.language !== state.language || looksDifferent(state)
     )) throw new Error('局部翻译不能改动已有译文的语言或显示方式，请先还原译文。');

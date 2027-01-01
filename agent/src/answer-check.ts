@@ -95,6 +95,8 @@ const TRUNCATION_TEXT_PATTERNS: ReadonlyArray<{ re: RegExp; describe: (match: Re
 ];
 
 const ATTACHMENT_SLICE_HEAD_RE = /^([^\n:]+):\s*characters\s+\d+[–-]\d+\s+of\s+\d+/;
+const ATTACHMENT_PREVIEW_SHOWN_RE = /\[Shown: characters 1[–-](\d+) of (\d+)\. The rest is not in this message:[^\]]*call read_attachment with name "([^"]+)"[^\]]*\]/g;
+const ATTACHMENT_PREVIEW_CUT_RE = /\[Attached file \d+: "([^"]+)"[^\n]*\(text was cut off at the size limit\)\]/g;
 const PAGE_URL_ATTR_RE = /<page-content\b[^>]*\burl="([^"]+)"/;
 const FRESH_OBS_HEAD_URL_RE = /\[FRESH PAGE OBSERVATION[^\n]*?\((https?:\/\/[^)\s]+)\)/;
 
@@ -172,6 +174,19 @@ function sourceKeyForMessage(
   return message.toolName ? `tool:${message.toolName}` : "page";
 }
 
+function extractPreviewAttachmentTruncations(text: string): { records: TruncationRecord[]; strippedText: string } {
+  const records: TruncationRecord[] = [];
+  let stripped = text.replace(ATTACHMENT_PREVIEW_SHOWN_RE, (_full, shown: string, total: string, name: string) => {
+    records.push({ key: `file:${name.trim()}`, summary: `attachment truncated (${shown} of ${total} chars)` });
+    return "";
+  });
+  stripped = stripped.replace(ATTACHMENT_PREVIEW_CUT_RE, (_full, name: string) => {
+    records.push({ key: `file-cut:${name.trim()}`, summary: "attachment cut off at size limit" });
+    return "";
+  });
+  return { records, strippedText: stripped };
+}
+
 function collectUnresolvedTruncations(
   messages: ReadonlyArray<{ role?: string; toolName?: string; toolCallId?: string; content?: unknown; details?: unknown }>,
   observations?: GoalCheckInput["observations"],
@@ -186,9 +201,20 @@ function collectUnresolvedTruncations(
     if (message.role !== "toolResult" && message.role !== "user") continue;
     const text = messageText(message.content);
     const meta = message.role === "toolResult" ? structuredTruncation(message.details) : { truncated: false, complete: false, url: undefined };
-    const key = sourceKeyForMessage(message, text, meta.url);
 
-    if (text.includes("This is the end of the file.")) {
+    let scanText = text;
+    if (message.role === "user") {
+      const preview = extractPreviewAttachmentTruncations(text);
+      for (const rec of preview.records) {
+        resolvedKeys.delete(rec.key);
+        unresolved.set(rec.key, rec);
+      }
+      scanText = preview.strippedText;
+    }
+
+    const key = sourceKeyForMessage(message, scanText, meta.url);
+
+    if (scanText.includes("This is the end of the file.")) {
       unresolved.delete(key);
       resolvedKeys.add(key);
       const earlierMatch = key.match(/^file:earlier:(.+)$/);
@@ -196,7 +222,7 @@ function collectUnresolvedTruncations(
       continue;
     }
 
-    const textReason = textTruncation(text);
+    const textReason = textTruncation(scanText);
     if (meta.truncated || textReason) {
       const summary = meta.summary ?? textReason ?? "truncated read";
       resolvedKeys.delete(key);

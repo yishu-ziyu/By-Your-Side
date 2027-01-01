@@ -649,3 +649,21 @@ test("translated: narrowing scope onto an inline descendant of an already-transl
   assert.equal(selected.textContent, "Original");
   assert.equal(paragraph.textContent, "Original outside");
 });
+
+test("overlapping targets (#p and its descendant #s) normalize cleanly into a single non-competing block", async () => {
+  const inner = h("span", { ...inline, id: "s" }, "Inside");
+  const outer = h("p", { id: "p" }, inner, " outside");
+  installFakePage(h("body", {}, outer));
+
+  const { receipt, restore } = await runScopedTranslation(
+    { url: location.href, targets: ["#p", "#s"] },
+    "translated",
+    text => `译：${text}`,
+  );
+  assert.equal(receipt.remaining, 0);
+  assert.equal(receipt.translated, 1);
+  assert.equal(inner.textContent, "译：Inside");
+  assert.equal(outer.textContent, "译：Inside译： outside");
+  await restore();
+  assert.equal(outer.textContent, "Inside outside");
+});

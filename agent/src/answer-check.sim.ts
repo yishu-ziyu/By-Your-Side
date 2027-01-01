@@ -222,14 +222,13 @@ test("截断守卫：日志被截断却做全量清单声明时零模型成本�
   const attachEnd = await runCheck({
     goal: "列出附件 build.log 的完整错误清单",
     messages: [
-      { role: "user", content: "列出附件 build.log 的完整错误清单" },
-      { role: "toolResult", toolName: "read_attachment", toolCallId: "att-1", isError: false, content: [{ type: "text", text: "build.log: characters 1–8000 of 16000. Next: offset 8000.\nerr1" }] },
+      { role: "user", content: '列出附件 build.log 的完整错误清单\n\n[Attached file 1: "build.log" — text file, 16 KB, 16000 characters of text]\n<page-content title="build.log">err1</page-content>\n[Shown: characters 1–8000 of 16000. The rest is not in this message: before answering about later parts, call read_attachment with name "build.log" and an offset, or with a query to find passages.]' },
       { role: "toolResult", toolName: "read_attachment", toolCallId: "att-2", isError: false, content: [{ type: "text", text: "build.log: characters 8001–16000 of 16000. This is the end of the file.\nerr2" }] },
       { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "全部错误如下：\n1. err1\n2. err2" }] },
     ],
     checks: [{ status: "done" }],
   });
-  assert.equal(attachEnd.checked.length, 1, "read_attachment 续读至文件末尾后截断解除");
+  assert.equal(attachEnd.checked.length, 1, "withAttachedFiles 初始预览截断在 read_attachment 续读至文件末尾后必须准确解除");
   assert.deepEqual(attachEnd.results.map(item => item.status), ["done"]);
 
   const preObsOnlyMessages = [
