@@ -342,33 +342,47 @@ export async function sampleVideoKeyframesInPage(
     rafId = requestAnimationFrame(done);
   });
 
-  const seekTo = async (video: HTMLVideoElement, targetSec: number, duration: number | null, limitMs: number, avoidEof = true): Promise<number> => {
+  const seekTo = async (
+    video: HTMLVideoElement,
+    targetSec: number,
+    duration: number | null,
+    limitMs: number,
+    avoidEof = true,
+  ): Promise<{ ok: boolean; time: number; reason?: "timeout" | "error" | "not_ready" }> => {
     const seekTarget = avoidEof && duration !== null && duration > 0.05 && targetSec >= duration - 0.01 ? Math.max(0, duration - 0.02) : Math.max(0, targetSec);
     const ready = typeof video.readyState === "number" ? video.readyState : 4;
-    if (Math.abs((video.currentTime || 0) - seekTarget) < 0.015 && ready >= 2) {
+    if (Math.abs((video.currentTime || 0) - seekTarget) < 0.015 && ready >= 2 && !video.seeking) {
       await waitFrame(Math.min(60, limitMs));
-      return roundMsLocal(Number.isFinite(video.currentTime) ? video.currentTime : seekTarget);
+      const finalReady = typeof video.readyState === "number" ? video.readyState : 4;
+      const ok = !video.seeking && finalReady >= 2;
+      return { ok, time: roundMsLocal(Number.isFinite(video.currentTime) ? video.currentTime : seekTarget), ...(ok ? {} : { reason: video.seeking ? "timeout" : "not_ready" }) };
     }
 
-    await new Promise<void>(resolve => {
+    const outcome = await new Promise<"seeked" | "error" | "timeout">(resolve => {
       let settled = false;
-      const done = () => {
+      const finish = (result: "seeked" | "error" | "timeout") => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        video.removeEventListener?.("seeked", done);
-        video.removeEventListener?.("error", done);
-        resolve();
+        video.removeEventListener?.("seeked", onSeeked);
+        video.removeEventListener?.("error", onError);
+        resolve(result);
       };
-      const timer = setTimeout(done, limitMs);
-      video.addEventListener?.("seeked", done, { once: true });
-      video.addEventListener?.("error", done, { once: true });
+      const onSeeked = () => finish("seeked");
+      const onError = () => finish("error");
+      const timer = setTimeout(() => finish("timeout"), limitMs);
+      video.addEventListener?.("seeked", onSeeked, { once: true });
+      video.addEventListener?.("error", onError, { once: true });
       try {
         video.currentTime = seekTarget;
       } catch {
-        done();
+        finish("error");
       }
     });
+
+    if (outcome !== "seeked") {
+      return { ok: false, time: roundMsLocal(Number.isFinite(video.currentTime) ? video.currentTime : seekTarget), reason: outcome };
+    }
 
     if (typeof video.readyState === "number" && video.readyState < 2) {
       await new Promise<void>(resolve => {
@@ -388,7 +402,14 @@ export async function sampleVideoKeyframesInPage(
     }
 
     await waitFrame(Math.min(60, limitMs));
-    return roundMsLocal(Number.isFinite(video.currentTime) ? video.currentTime : seekTarget);
+    const finalReady = typeof video.readyState === "number" ? video.readyState : 4;
+    const stillSeeking = Boolean(video.seeking);
+    const ok = !stillSeeking && finalReady >= 2;
+    return {
+      ok,
+      time: roundMsLocal(Number.isFinite(video.currentTime) ? video.currentTime : seekTarget),
+      ...(ok ? {} : { reason: stillSeeking ? "timeout" : "not_ready" }),
+    };
   };
 
   const drawBadge = (ctx: CanvasRenderingContext2D, x: number, y: number, tileWidth: number, label: string): void => {
@@ -499,24 +520,52 @@ export async function sampleVideoKeyframesInPage(
     ctx.fillRect(0, 0, layout.sheetWidth, layout.sheetHeight);
 
     const actualTimestamps: number[] = [];
+    const skippedTimestamps: number[] = [];
+    let verifiedDrawCount = 0;
     for (let i = 0; i < plan.timestamps.length; i += 1) {
-      const actual = await seekTo(targetVideo, plan.timestamps[i]!, duration, seekTimeoutMs);
-      actualTimestamps.push(actual);
-      const col = i % layout.cols;
-      const row = Math.floor(i / layout.cols);
+      const requested = plan.timestamps[i]!;
+      const seek = await seekTo(targetVideo, requested, duration, seekTimeoutMs);
+      if (!seek.ok) {
+        skippedTimestamps.push(requested);
+        continue;
+      }
+      const slot = verifiedDrawCount;
+      const col = slot % layout.cols;
+      const row = Math.floor(slot / layout.cols);
       const x = GAP + col * (layout.tileWidth + GAP);
       const y = GAP + row * (layout.tileHeight + GAP);
 
       try {
         ctx.drawImage(targetVideo, x, y, layout.tileWidth, layout.tileHeight);
         // WHY: 首帧落盘前立即探测画布是否因跨域视频被污染，命中 SecurityError 时立刻中止后续无谓 seek 并优雅降级。
-        if (i === 0 && typeof ctx.getImageData === "function") ctx.getImageData(x, y, 1, 1);
+        if (verifiedDrawCount === 0 && typeof ctx.getImageData === "function") ctx.getImageData(x, y, 1, 1);
       } catch (error) {
         if (isTaintError(error)) return taintedReply();
         throw error;
       }
 
-      drawBadge(ctx, x, y, layout.tileWidth, `#${i + 1} ${fmtTime(actual)}`);
+      verifiedDrawCount += 1;
+      actualTimestamps.push(seek.time);
+      drawBadge(ctx, x, y, layout.tileWidth, `#${verifiedDrawCount} ${fmtTime(seek.time)}`);
+    }
+
+    if (actualTimestamps.length === 0) {
+      return {
+        ok: true,
+        data: {
+          videoCount,
+          currentTime: origTime,
+          duration,
+          paused: origPaused,
+          videoWidth,
+          videoHeight,
+          range,
+          timestamps: [],
+          grid,
+          degradedReason: "seek_failed",
+          note: `目标时间区间（${skippedTimestamps.map(fmtTime).join(", ")}）均未完成定位解码（seek 超时或出错），未返回旧帧拼图；已恢复原播放状态，建议先缓冲视频或改用 screenshot。`,
+        },
+      };
     }
 
     let encoded: { imageBase64: string; mediaType: "image/webp" | "image/jpeg" };
@@ -543,6 +592,7 @@ export async function sampleVideoKeyframesInPage(
         mediaType: encoded.mediaType,
         width: layout.sheetWidth,
         height: layout.sheetHeight,
+        ...(skippedTimestamps.length ? { note: `已跳过未完成定位解码的时间点：${skippedTimestamps.map(fmtTime).join(", ")}。` } : {}),
       },
     };
   } finally {

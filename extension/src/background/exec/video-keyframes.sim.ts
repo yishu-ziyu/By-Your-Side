@@ -395,3 +395,51 @@ test("sampleVideoKeyframesInPage 在后台标签页 rAF 挂起时仍能在有界
     Object.assign(globalThis, { requestAnimationFrame: prevRaf, cancelAnimationFrame: prevCancelRaf });
   }
 });
+
+test("sampleVideoKeyframesInPage 在 seek 超时且 video.seeking 仍为 true 时绝不采集旧帧并降级返回 seek_failed", async () => {
+  let time = 4.2;
+  let paused = false;
+  let seeking = false;
+  let playCalls = 0;
+  const stalledVideo = {
+    tagName: "VIDEO",
+    isConnected: true,
+    readyState: 4,
+    duration: 20,
+    videoWidth: 640,
+    videoHeight: 360,
+    playbackRate: 1,
+    ended: false,
+    get seeking() { return seeking; },
+    get currentTime() { return time; },
+    set currentTime(next: number) {
+      time = next;
+      seeking = true;
+    },
+    get paused() { return paused; },
+    pause() { paused = true; },
+    play() { playCalls += 1; paused = false; return Promise.resolve(); },
+    addEventListener() {},
+    removeEventListener() {},
+    getBoundingClientRect() { return { width: 640, height: 360, left: 0, top: 0, right: 640, bottom: 360 }; },
+  };
+  const canvas = makeFakeCanvas({ format: "webp" });
+
+  const result = await sampleVideoKeyframesInPage(stalledVideo as unknown as Element, {
+    startSec: 0,
+    endSec: 8,
+    count: 2,
+    seekTimeoutMs: 25,
+    createCanvas: canvas.createCanvas,
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) throw new Error("unreachable");
+  assert.equal(result.data.degradedReason, "seek_failed");
+  assert.equal(result.data.imageBase64, undefined, "未完成 seek 时不得输出含旧帧的拼图");
+  assert.deepEqual(result.data.timestamps, []);
+  assert.equal(canvas.draws.length, 0, "seeking=true 时不得调用 drawImage 采样旧帧");
+  assert.equal(stalledVideo.currentTime, 4.2);
+  assert.equal(stalledVideo.paused, false);
+  assert.ok(playCalls >= 1);
+});

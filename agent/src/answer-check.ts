@@ -147,11 +147,28 @@ function textTruncation(text: string): string | null {
   return null;
 }
 
-function sourceKeyForMessage(message: { role?: string; toolName?: string; toolCallId?: string }, text: string, url?: string): string {
+function sourceKeyForMessage(
+  message: { role?: string; toolName?: string; toolCallId?: string; details?: unknown },
+  text: string,
+  url?: string,
+): string {
   const sliceMatch = text.match(ATTACHMENT_SLICE_HEAD_RE);
   if (sliceMatch) return `file:${sliceMatch[1]!.trim()}`;
+  const details = message.details && typeof message.details === "object" ? (message.details as Record<string, unknown>) : undefined;
   const pageUrl = url ?? text.match(PAGE_URL_ATTR_RE)?.[1] ?? text.match(FRESH_OBS_HEAD_URL_RE)?.[1];
-  if (pageUrl) return `url:${normalizeSourceUrl(pageUrl)}`;
+  const normalizedUrl = pageUrl ? normalizeSourceUrl(pageUrl) : undefined;
+  if (message.toolName === "read_element") {
+    const rawTarget = typeof details?.persistentTarget === "string" ? details.persistentTarget : typeof details?.target === "string" ? details.target : "";
+    const target = rawTarget.trim();
+    if (normalizedUrl) return target ? `element:${normalizedUrl}:${target}` : `element:${normalizedUrl}`;
+    return target ? `element::${target}` : "tool:read_element";
+  }
+  if (message.toolName === "read_elements") {
+    const selector = typeof details?.selector === "string" ? details.selector.trim() : "";
+    if (normalizedUrl) return selector ? `elements:${normalizedUrl}:${selector}` : `elements:${normalizedUrl}`;
+    return selector ? `elements::${selector}` : "tool:read_elements";
+  }
+  if (normalizedUrl) return `url:${normalizedUrl}`;
   return message.toolName ? `tool:${message.toolName}` : "page";
 }
 
@@ -184,7 +201,7 @@ function collectUnresolvedTruncations(
       const summary = meta.summary ?? textReason ?? "truncated read";
       resolvedKeys.delete(key);
       unresolved.set(key, { key, summary, ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}) });
-    } else if (message.role === "toolResult" && (meta.complete || (unresolved.has(key) && text.length > 0))) {
+    } else if (message.role === "toolResult" && meta.complete) {
       unresolved.delete(key);
       resolvedKeys.add(key);
     }

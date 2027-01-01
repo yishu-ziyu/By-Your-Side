@@ -237,6 +237,29 @@ test("截断守卫：日志被截断却做全量清单声明时零模型成本�
     { role: "assistant", stopReason: "stop", content: [{ type: "text", text: fullClaimReply }] },
   ] as unknown as AgentEndEvent["messages"];
   assert.equal(blocked.check.needed("run-preobs", preObsOnlyMessages, false), true, "仅预读截断且未调工具时 needed 也应触发核对");
+
+  // WHY: 同 URL 下仅用 read_element 读标题（或其他元素）绝不能清除整页/日志的未解截断记录。
+  const unrelatedHeadingRead = await runCheck({
+    goal,
+    goalPage: { title: "Build Log", url: logUrl },
+    pages: [page("line 1..49", logUrl)],
+    messages: [
+      { role: "user", content: `${goal}\n\n[FRESH PAGE OBSERVATION: Build Log (${logUrl})]\n<page-content url="${logUrl}">line 1..49</page-content>\n[This is the first 12000 of 45000 characters of the page's main text. Read further with snapshot or read_element only if the question needs a later part.]` },
+      {
+        role: "toolResult",
+        toolName: "read_element",
+        toolCallId: "tc-heading",
+        isError: false,
+        details: { url: logUrl, target: "h1", tagName: "H1", truncated: false, text: "Build #99" },
+        content: [{ type: "text", text: "Build #99" }],
+      },
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: fullClaimReply }] },
+    ],
+    checks: [{ status: "done" }],
+  });
+  assert.equal(unrelatedHeadingRead.checked.length, 0, "同 URL 仅 read_element 读标题后截断守卫必须仍生效");
+  assert.deepEqual(unrelatedHeadingRead.results.map(item => item.status), ["continue"]);
+  assert.equal(unrelatedHeadingRead.prompts.length, 1);
 });
 
 test("规则条款一手源核查：仅看社区二手讨论贴就下确定性资格结论时拦截；核查官方条款或注明局限后放行", async () => {
