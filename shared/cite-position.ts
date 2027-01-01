@@ -35,6 +35,14 @@ export function isSourceName(words: string, anchor = ""): boolean {
   return !/[\p{N}〇零一二两三四五六七八九十百千万亿]/u.test(words) && (!name || !key(anchor).includes(name)); // WHY: hardcode-ok 中文数字是通用的数目写法，不是网站名或用户原句
 }
 
+const isClosingQuote = (text: string, start: number, end: number): boolean => {
+  const ch = text[end];
+  if (ch !== '"' && ch !== "'") return false;
+  if (/[\p{L}\p{N}]/u.test(text[end + 1] ?? "")) return false;
+  const body = text.slice(start, end);
+  return ch === '"' ? (body.split('"').length - 1) % 2 === 1 : /(?:^|[^\p{L}\p{N}])'/u.test(body);
+};
+
 // WHY: 引号里的句号不断句，否则一句引语会被拆成两半去核对。
 function sentences(text: string): string[] {
   const out: string[] = [];
@@ -47,7 +55,7 @@ function sentences(text: string): string[] {
     else if (ch === open.at(-1)) open.pop();
     if (ch !== "\n" && (open.length || !endsAt(text, i))) continue;
     let end = i + 1;
-    while (ch !== "\n" && /[。！？!?”’」』）)\]]/.test(text[end] ?? "")) end += 1;
+    while (ch !== "\n" && (/[。！？!?”’」』）)\]】]/.test(text[end] ?? "") || isClosingQuote(text, start, end))) end += 1;
     out.push(text.slice(start, end));
     start = end;
     i = end - 1;

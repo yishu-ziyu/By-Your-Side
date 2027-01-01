@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { answerMarkdown, answerSpeech } from "../../../shared/answer-cards.js";
 import { capturedCite, capturedExcerpt, extractProseCites, filterSourceCites } from "../../../shared/answer-source.js";
+import { sentenceAt, sentenceBefore } from "../../../shared/cite-position.js";
+import { extractClaimQuotes } from "../../../shared/citation-match.js";
 
 const stub = new Proxy(function () {}, { get: (_t, key) => key === Symbol.toPrimitive ? () => "" : stub, apply: () => stub, construct: () => stub }) as never;
 Object.assign(globalThis, { location: new URL("chrome-extension://x/sidepanel.html"), chrome: stub, document: stub, window: globalThis, addEventListener: () => {}, ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} }, matchMedia: () => ({ matches: false, addEventListener: () => {} }) });
@@ -176,4 +178,15 @@ test("摘录不在硬换行和缩写处截成半句，也不带上下一节标�
   assert.equal(excerpt("Many drinks, e.g. green tea, contain caffeine. Next.", "Many drinks"), "Many drinks, e.g. green tea, contain caffeine.");
   assert.equal(excerpt("适量饮用风险较低\n\n## 健康影响\n\n下一节。", "适量饮用风险较低"), "适量饮用风险较低");
   assert.equal(excerpt("会带来副作用。\n  [ref=28] heading \"健康影响\" level=2\n  [ref=31] text: 每天不超过 400 毫克通常是安全的。", "每天不超过 400 毫克"), "…每天不超过 400 毫克通常是安全的。");
+});
+
+test("英文直引号结尾的句子在断句后保留闭合引号，不丢引语定位且不误吞下句开头引号", () => {
+  const claim = sentenceBefore('The report says "Coffee disrupts sleep." ');
+  assert.equal(claim, 'The report says "Coffee disrupts sleep."');
+  assert.deepEqual(extractClaimQuotes(claim), ["Coffee disrupts sleep."]);
+  assert.equal(sentenceBefore('First sentence. The report says "Coffee disrupts sleep." '), 'The report says "Coffee disrupts sleep."');
+  assert.equal(sentenceBefore('前一句。"后一句内容足够长。"'), '"后一句内容足够长。"');
+  assert.deepEqual(extractClaimQuotes(sentenceBefore('前一句。"后一句内容足够长。"')), ["后一句内容足够长。"]);
+  assert.equal(sentenceBefore("He said 'Coffee disrupts sleep.' "), "He said 'Coffee disrupts sleep.'");
+  assert.equal(sentenceAt('The report says "Coffee ', "disrupts", ' sleep." Next.'), 'The report says "Coffee disrupts sleep."');
 });
