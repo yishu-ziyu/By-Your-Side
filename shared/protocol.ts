@@ -543,6 +543,7 @@ export const TOOL_NAMES = [
   "fetch",
   "network",
   "video_captions",
+  "video_keyframes",
   "tab_ownership",
   "page_translation",
   "read_element",
@@ -679,6 +680,36 @@ export interface ToolContract {
     };
   };
   video_captions: { params: { tabId?: number }; data: { text: string; tabId: number; tracks: number; lists: number; loginRequired?: boolean; sourceUrl?: string; videoId?: string | null; title?: string; part?: { index: number; title: string; count: number } | null; identityVerified?: boolean; captionTracks?: Array<{ source: string; lang: string; label: string; auto: boolean; url?: string; cues?: number | null }> } };
+  video_keyframes: {
+    params: {
+      tabId?: number;
+      target?: string;
+      startSec?: number;
+      endSec?: number;
+      count?: number;
+    };
+    data: {
+      tabId: number;
+      url: string;
+      title: string;
+      videoCount: number;
+      currentTime: number;
+      duration: number | null;
+      paused: boolean;
+      videoWidth: number;
+      videoHeight: number;
+      range: { startSec: number; endSec: number };
+      timestamps: number[];
+      grid: { cols: number; rows: number; tileWidth: number; tileHeight: number };
+      imageBase64?: string;
+      mediaType?: "image/jpeg" | "image/webp";
+      width?: number;
+      height?: number;
+      tainted?: true;
+      degradedReason?: string;
+      note?: string;
+    };
+  };
   tab_ownership: { params: { action: "inspect" | "claim"; tabId?: number; expectedConversationId?: string | null; orActive?: boolean; overrideUserHold?: boolean }; data: { tabId?: number; owned?: boolean; conversationId?: string | null; foreign?: boolean; members?: string[] } };
   read_element: {
     params: import("./automatic-read.js").ReviewOptions & { tabId?: number; target: string; any?: true; readback?: {documentId:string;deadline:number;nodeIdentity?: {kind:'ax';backendNodeId:number}};  copyRead?: {documentId:string;deadline:number;nodeIdentity:{kind:'ax';backendNodeId:number}} } & import('./element-state.js').ElementReadOptions;

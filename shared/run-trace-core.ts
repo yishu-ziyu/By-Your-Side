@@ -29,10 +29,70 @@ export interface TraceSink {
 
 export type TraceCorrelation = { runId: string | null; goalRevision: string | null; turn: number };
 
+export type TrafficSource = "user" | "automation";
+
+export type TrafficSourceResolver = TrafficSource | (() => TrafficSource);
+
+export type ModelAbortReason = "hedge_loser" | "timeout" | "user_cancel" | "superseded" | "error";
+
+const MODEL_ABORT_REASONS = new Set<ModelAbortReason>(["hedge_loser", "timeout", "user_cancel", "superseded", "error"]);
+
+const ABORT_REASON_PREFIX = "bys_abort:";
+
+export function makeAbortReason(reason: ModelAbortReason): string {
+  return `${ABORT_REASON_PREFIX}${reason}`;
+}
+
+export function parseAbortReason(reason: unknown): ModelAbortReason | null {
+  if (typeof reason === "string") {
+    const raw = reason.startsWith(ABORT_REASON_PREFIX) ? reason.slice(ABORT_REASON_PREFIX.length) : reason;
+    if (MODEL_ABORT_REASONS.has(raw as ModelAbortReason)) return raw as ModelAbortReason;
+  }
+  if (reason && typeof reason === "object") {
+    const tagged = (reason as { abortReason?: unknown }).abortReason;
+    if (typeof tagged === "string" && MODEL_ABORT_REASONS.has(tagged as ModelAbortReason)) return tagged as ModelAbortReason;
+    if ((reason as { name?: unknown }).name === "TimeoutError") return "timeout";
+  }
+  return null;
+}
+
+export function classifyAbortReason(signal: AbortSignal | undefined, errorMessage?: string): ModelAbortReason {
+  const parsed = parseAbortReason(signal?.reason);
+  if (parsed) return parsed;
+  if (typeof errorMessage === "string" && /\btimeout\b|\btimed?\s*out\b/i.test(errorMessage)) return "timeout";
+  return signal?.aborted ? "user_cancel" : "error";
+}
+
+function isEnvFlagEnabled(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== "" && normalized !== "0" && normalized !== "false";
+}
+
+// WHY: keep browser-safe global checks so shared telemetry works identically across Node, service worker, and extension pages without Node imports.
+export function detectTrafficSource(): TrafficSource {
+  const g = globalThis as { process?: { env?: Record<string, string | undefined> }; navigator?: { webdriver?: boolean } };
+  const env = g.process?.env;
+  if (env) {
+    const explicit = env.SIDEAGENT_TRAFFIC_SOURCE?.trim().toLowerCase();
+    if (explicit === "automation" || explicit === "user") return explicit;
+    if (isEnvFlagEnabled(env.SIDEAGENT_SMOKE) || isEnvFlagEnabled(env.CI)) return "automation";
+  }
+  if (g.navigator?.webdriver === true) return "automation";
+  return "user";
+}
+
+export interface TraceRecorderOptions {
+  maxBytes?: number;
+  trafficSource?: TrafficSourceResolver;
+}
+
 export class TraceRecorder {
   readonly sessionId = crypto.randomUUID();
   readonly sessionName = `${Date.now()}-${this.sessionId}`;
   private readonly sink: TraceSink;
+  private readonly maxBytes: number;
+  private trafficSourceResolver: TrafficSourceResolver;
   private runId: string | null = null;
   private goalRevision: string | null = null;
   private turn = 0;
@@ -48,8 +108,27 @@ export class TraceRecorder {
   private closed = false;
   private dropped = 0;
 
-  constructor(createSink: (sessionName: string) => TraceSink, private readonly maxBytes = 8 * 1024 * 1024) {
+  constructor(createSink: (sessionName: string) => TraceSink, maxBytesOrOptions: number | TraceRecorderOptions = 8 * 1024 * 1024) {
     this.sink = createSink(this.sessionName);
+    if (typeof maxBytesOrOptions === "number") {
+      this.maxBytes = maxBytesOrOptions;
+      this.trafficSourceResolver = detectTrafficSource;
+    } else {
+      this.maxBytes = maxBytesOrOptions.maxBytes ?? 8 * 1024 * 1024;
+      this.trafficSourceResolver = maxBytesOrOptions.trafficSource ?? detectTrafficSource;
+    }
+  }
+
+  setTrafficSource(source: TrafficSourceResolver): void {
+    this.trafficSourceResolver = source;
+  }
+
+  private resolveTrafficSource(): TrafficSource {
+    try {
+      return typeof this.trafficSourceResolver === "function" ? this.trafficSourceResolver() : this.trafficSourceResolver;
+    } catch {
+      return "user";
+    }
   }
 
   begin(text: string, context: unknown, model: unknown, correlation?: { runId?: string | null; goalRevision?: string | null }): void {
@@ -162,19 +241,20 @@ export class TraceRecorder {
 
     try {
       const droppedPiece = this.dropped ? { droppedEvents: this.dropped } : {};
-      const trace = { time: new Date().toISOString(), sessionId: this.sessionId, runId: correlation.runId, goalRevision: correlation.goalRevision, turn: correlation.turn, type, data: sanitizeTraceForStore(data), ...droppedPiece };
+      const trafficSource = this.resolveTrafficSource();
+      const trace = { time: new Date().toISOString(), sessionId: this.sessionId, runId: correlation.runId, goalRevision: correlation.goalRevision, turn: correlation.turn, trafficSource, type, data: sanitizeTraceForStore(data), ...droppedPiece };
       let line = JSON.stringify(trace) + "\n";
 
       this.dropped = 0;
 
       if (utf8ByteLength(line) > (type === "goal_check" ? GOAL_CHECK_LINE_MAX_BYTES : LINE_MAX_BYTES)) {
-        line = JSON.stringify({ time: new Date().toISOString(), sessionId: this.sessionId, runId: correlation.runId, goalRevision: correlation.goalRevision, turn: correlation.turn,
+        line = JSON.stringify({ time: new Date().toISOString(), sessionId: this.sessionId, runId: correlation.runId, goalRevision: correlation.goalRevision, turn: correlation.turn, trafficSource,
           type, toolCallId: data.toolCallId, truncated: true, originalBytes: utf8ByteLength(line), reason: "record size limit" }) + "\n";
       }
 
       if (this.bytes + utf8ByteLength(line) > this.maxBytes) {
         this.closed = true;
-        line = JSON.stringify({ time: new Date().toISOString(), sessionId: this.sessionId, runId: correlation.runId, goalRevision: correlation.goalRevision,
+        line = JSON.stringify({ time: new Date().toISOString(), sessionId: this.sessionId, runId: correlation.runId, goalRevision: correlation.goalRevision, trafficSource,
           type: "trace_limit", truncated: true, reason: "session byte limit; subsequent events omitted" }) + "\n";
       }
 

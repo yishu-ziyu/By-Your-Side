@@ -21,6 +21,7 @@ import { TOOL_USER_CONFIRM_MS } from "../../shared/timeouts.js";
 import { runBrowserProgram, availableProgramHelpers, ProgramAssertError, ProgramWaitInterrupted, type ProgramStep } from "./browser-program.js";
 import type { LearnedOperationRuntime } from "./learned-operations.js";
 import { assertArtifactFilename, renderImageFromProgram, saveFileFromProgram, type ArtifactStore, type ImageRenderer } from "./artifacts-tool.js";
+import { createVideoKeyframesTool } from "./video-keyframes-tool.js";
 
 const MAX_JS_RESULT_CHARS = 20_000;
 
@@ -548,12 +549,13 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     defineTool({
       name: "page_translation",
       label: "翻译网页",
-      description: 'Render, adjust, or restore translations directly IN the webpage. When the user wants translation only in the sidebar, chat, or voice reply (or is translating pasted/quoted text), answer directly without modifying the page. When the user wants translation on the page — including translating the page, translating specific paragraphs/sections, or following up to put earlier translations onto the page — call this tool directly. Pass scope with the observed page URL and one unique source quote per paragraph for partial-page translation; omit scope for whole-page translation. action:"translate" also resumes incomplete work, default target 简体中文 and default bilingual; pass mode:"translated" when the user wants translation only without original text. action:"display" updates existing translations without re-translating: mode bilingual/translated, optional fontSize in px (10–48), fontFamily:"songti" for 宋体, color as a CSS color name or hex such as "purple" or "#7c3aed", and "original" for either to restore the site style; submit only the fields being changed, and for display-only requests call display only. action:"restore" restores original text. Keeps links, buttons and original nodes: text inside clickable entries such as a chapter list or a collapsible question is translated in place and still clicks. Skips editable fields, code, images, PDF, frames, and the labels of action buttons (controls in the receipt); unsupported counts paragraphs that could not be shown readably. Report partial counts from the receipt honestly; if incompleteReason is present, keep completed text and do not restart automatically.' + TRANSLATION_JS_FALLBACK,
+      description: 'Render, adjust, or restore translations directly IN the webpage. When the user wants translation only in the sidebar, chat, or voice reply (or is translating pasted/quoted text), answer directly without modifying the page. When the user wants translation on the page — including translating the page, translating specific paragraphs/sections, or following up to put earlier translations onto the page — call this tool directly. Pass scope with the observed page URL plus targets (preferred when you have snapshot @ref or unique CSS locators for elements or containers — a container @ref recursively translates every translatable item inside it, such as a chapter list with titles and summaries) and/or quotes (one unique source quote per paragraph) for partial-page translation; omit scope for whole-page translation. action:"translate" also resumes incomplete work, default target 简体中文 and default bilingual; pass mode:"translated" when the user wants translation only without original text. action:"display" updates existing translations without re-translating: mode bilingual/translated, optional fontSize in px (10–48), fontFamily:"songti" for 宋体, color as a CSS color name or hex such as "purple" or "#7c3aed", and "original" for either to restore the site style; submit only the fields being changed, and for display-only requests call display only. action:"restore" restores original text. Keeps links, buttons and original nodes: text inside clickable entries such as a chapter list or a collapsible question is translated in place and still clicks. Skips editable fields, code, images, PDF, frames, and the labels of action buttons (controls in the receipt); unsupported counts paragraphs that could not be shown readably. Report partial counts from the receipt honestly; if incompleteReason is present, keep completed text and do not restart automatically.' + TRANSLATION_JS_FALLBACK,
       parameters: Type.Object({
         action: Type.Union([Type.Literal('translate'), Type.Literal('display'), Type.Literal('restore')]),
         scope: Type.Optional(Type.Object({
-          url: Type.String({ description: 'Exact URL on which the source text was observed.' }),
-          quotes: Type.Array(Type.String({ minLength: 1, maxLength: 12000 }), { minItems: 1, maxItems: 64, description: 'One verbatim, unique excerpt of the original text per requested paragraph; for a list entry, its title and its summary may be separate excerpts.' }),
+          url: Type.String({ description: 'Exact URL on which the source text or target elements were observed.' }),
+          targets: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { minItems: 1, maxItems: 64, description: 'Snapshot @ref (e.g. "@12" or "@e12"), "loc=css:...", or unique CSS selector for target elements or containers; a container ref translates all translatable items inside it without quote-matching ambiguity.' })),
+          quotes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 12000 }), { minItems: 1, maxItems: 64, description: 'One verbatim, unique excerpt of the original text per requested paragraph; optional when targets is provided.' })),
         })),
         tabId: Type.Optional(Type.Number()), language: Type.Optional(Type.String()),
         mode: Type.Optional(Type.Union([Type.Literal('bilingual'), Type.Literal('translated')])),
@@ -1347,6 +1349,8 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         return textResult(wrapPageContent(redactCredentialText(data.text), { tabId: data.tabId }), data);
       },
     }),
+
+    createVideoKeyframesTool(call),
 
     defineTool({
       name: "js",

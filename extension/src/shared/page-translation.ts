@@ -1,7 +1,11 @@
-import type { TranslationCommand, TranslationReceipt, TranslationMode, TranslationFont, TranslationPageResult } from '../../../shared/page-translation.js';
+import type { ResolvedTranslationTarget, TranslationCommand, TranslationReceipt, TranslationMode, TranslationFont, TranslationPageResult, TranslationTargetHop } from '../../../shared/page-translation.js';
 import type { TranslationRecord } from './original-words.js';
 
-export function translationInPage(command: TranslationCommand, guardedLabel: string): TranslationPageResult {
+export function translationInPage(
+  command: TranslationCommand,
+  guardedLabel: string,
+  resolvedTargets?: ResolvedTranslationTarget[],
+): TranslationPageResult {
   let mutated = false;
   let applied = 0;
 
@@ -12,7 +16,12 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
   type Block = {pendingMark?: HTMLElement; id: string; element: HTMLElement; segments: Segment[]; output?: HTMLElement; overrides?: Override[]; unplaced?: boolean};
 
-  type Scope = { url: string; targets: Map<HTMLElement, Array<{ node: Text; original: string }>> };
+  type Scope = {
+    url: string;
+    targets: Map<HTMLElement, Array<{ node: Text; original: string }>>;
+    roots?: Set<Element>;
+    skipped?: number;
+  };
 
   type State = {
     scope?: Scope;
@@ -49,20 +58,10 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
   const guarded = new RegExp(guardedLabel, 'i');
   const keptButtons = new Set<Element>();
   const buttonKinds = new Map<Element, boolean>();
+  const buttonInfo = new Map<Element, { acts: boolean; strong: boolean }>();
+  let scopeRootsOverride: Set<Element> | null | undefined;
+  const activeScopeRoots = () => scopeRootsOverride !== undefined ? (scopeRootsOverride ?? undefined) : state?.scope?.roots;
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
-  // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. A button the confirmation step asks about keeps its own words. Judged on the page's own words every time, since a page can turn the same button into another one.
-  const isContentButton = (button: HTMLButtonElement) => {
-    const known = buttonKinds.get(button);
-    if (known !== undefined) return known;
-    const label = record.shownText(button, excluded);
-    const words = record.wordsOf(button) ?? {innerText: button.innerText, textContent: button.textContent, others: []};
-    const names = [label, plain(words.innerText || words.textContent || ''), ...words.others, plain(button.getAttribute('aria-label') ?? ''), plain(button.title)];
-    const wordCount = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
-    const acts = Boolean(button.form && button.type === 'submit') || names.some(name => guarded.test(name));
-    const content = !acts && (wordCount >= 5 || !!button.closest('h1,h2,h3,h4,h5,h6') || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time') || /^\d{1,2}(?::\d{2}){1,2}\s*\p{L}/u.test(label));
-    buttonKinds.set(button, content);
-    return content;
-  };
 
   const lineUp = new Map<Element, boolean>();
   const linesUpChildren = (element: Element) => {
@@ -76,13 +75,124 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
   const boxInside = (from: HTMLElement, limit: HTMLElement) => {
     let element = from;
-    while (element !== limit && element.parentElement && /^(?:inline|contents|ruby)/.test(getComputedStyle(element).display)) element = element.parentElement;
+    while (element !== limit && element.parentElement && /^(?:inline|contents|ruby)/.test(getComputedStyle(element).display) && !linesUpChildren(element.parentElement)) element = element.parentElement;
     return element;
+  };
+
+  const hasChapterTimestamp = (text: string) => {
+    const trimmed = text.trim();
+    const stripped = trimmed
+      .replace(/^(?:\[|\()?\d{1,2}(?::\d{2}){1,2}(?:\]|\))?(?!\d)/, '')
+      .replace(/(?<!\d)(?:\[|\()?\d{1,2}(?::\d{2}){1,2}(?:\]|\))?$/, '')
+      .replace(/(?:^|[\s(\[])\d{1,2}(?::\d{2}){1,2}(?:$|[\s)\]])/g, ' ')
+      .trim();
+    return stripped !== trimmed && /\p{L}/u.test(stripped) && !/^(?:a\.?m\.?|p\.?m\.?)$/i.test(stripped);
+  };
+
+  const countTextParts = (button: HTMLButtonElement) => {
+    const boxes = new Set<Element>();
+    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const text = node as Text, parent = text.parentElement;
+      if (!parent || !/\p{L}/u.test(text.data) || parent.closest(excluded)) continue;
+      if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === 'hidden') continue;
+      boxes.add(boxInside(parent, button));
+      if (boxes.size >= 2) return 2;
+    }
+    return boxes.size;
+  };
+
+  const inspectButton = (button: HTMLButtonElement) => {
+    const cached = buttonInfo.get(button);
+    if (cached) return cached;
+    const label = record.shownText(button, excluded);
+    const words = record.wordsOf(button) ?? {innerText: button.innerText, textContent: button.textContent, others: []};
+    const names = [label, plain(words.innerText || words.textContent || ''), ...words.others, plain(button.getAttribute('aria-label') ?? ''), plain(button.title)];
+    const wordCount = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
+    const acts = Boolean(button.form && button.type === 'submit') || names.some(name => guarded.test(name));
+    const strong = !acts && (
+      wordCount >= 5
+      || !!button.closest('h1,h2,h3,h4,h5,h6')
+      || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time')
+      || hasChapterTimestamp(label)
+      || (wordCount >= 3 && countTextParts(button) >= 2)
+    );
+    const info = { acts, strong };
+    buttonInfo.set(button, info);
+    return info;
+  };
+
+  const listGroupOf = (button: HTMLButtonElement): { buttons: HTMLButtonElement[]; wrappers?: Element[]; inList: boolean } | null => {
+    if (button.closest('form,[role="toolbar"],[role="menubar"],[role="menu"],[role="tablist"]')) return null;
+    const parent = button.parentElement;
+    if (!parent) return null;
+    const wrapper = parent.matches('li,[role="listitem"]')
+      ? parent
+      : parent.children.length <= 2 && parent.parentElement && parent.parentElement !== document.body && [...parent.children].filter(c => c.tagName === 'BUTTON').length === 1
+        ? parent
+        : null;
+    const container = wrapper?.parentElement;
+    if (wrapper && container && !container.closest('form,[role="toolbar"],[role="menubar"],[role="menu"],[role="tablist"]')) {
+      const items = [...container.children].filter(c => c.getClientRects().length > 0);
+      const buttons: HTMLButtonElement[] = [];
+      const wrappers: Element[] = [];
+      let other = 0;
+      for (const item of items) {
+        if (item.tagName !== wrapper.tagName) { if (!item.matches('h1,h2,h3,h4,h5,h6,header')) other++; continue; }
+        const direct = [...item.children].filter((c): c is HTMLButtonElement => c.tagName === 'BUTTON');
+        if (direct.length === 1) { buttons.push(direct[0]!); wrappers.push(item); }
+        else other++;
+      }
+      if (buttons.length >= 2 && other === 0) return { buttons, wrappers, inList: container.matches('ol,ul,[role="list"]') };
+    }
+    if (parent !== document.body) {
+      const visible = [...parent.children].filter(c => c.getClientRects().length > 0);
+      const buttons = visible.filter((c): c is HTMLButtonElement => c.tagName === 'BUTTON');
+      const nonButtons = visible.filter(c => c.tagName !== 'BUTTON');
+      if (buttons.length >= 2 && nonButtons.every(c => c.matches('h1,h2,h3,h4,h5,h6,header'))) {
+        return { buttons, inList: parent.matches('ol,ul,[role="list"]') };
+      }
+    }
+    return null;
+  };
+
+  // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. Sibling short entries in a reading list or an explicitly targeted list are translated while guarded controls stay intact.
+  const isContentButton = (button: HTMLButtonElement) => {
+    const known = buttonKinds.get(button);
+    if (known !== undefined) return known;
+    const info = inspectButton(button);
+    let content = info.strong;
+    if (!info.acts && !content) {
+      const roots = activeScopeRoots();
+      if (roots?.has(button)) {
+        content = true;
+      } else {
+        const group = listGroupOf(button);
+        if (group) {
+          let strongCount = 0;
+          let guardedCount = 0;
+          for (const sibling of group.buttons) {
+            const sibInfo = inspectButton(sibling);
+            if (sibInfo.acts) guardedCount++;
+            else if (sibInfo.strong) strongCount++;
+          }
+          const timedWrappers = group.wrappers
+            ? group.wrappers.filter(w => hasChapterTimestamp(record.shownText(w, excluded))).length
+            : 0;
+          const insideTargetRoot = !!roots && [...roots].some(root => root.contains(button));
+          content = (guardedCount === 0 && (strongCount >= 2 || (group.inList && strongCount >= 1) || timedWrappers >= 2 || insideTargetRoot))
+            || (strongCount >= 3 && strongCount >= guardedCount * 3);
+        }
+      }
+    }
+    buttonKinds.set(button, content);
+    return content;
   };
 
   const taggedOf = (parent: HTMLElement) => (parent.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd,div,section,article,main') ?? parent) as HTMLElement;
 
-  // WHY: a translation added to a flex or grid box becomes one more column in it, so each column is its own paragraph; text in a button stays in that button and keeps its click.
+  // WHY: a translation added to a flex or grid box becomes one more column in it, so each column is its own paragraph; text in a button or block-level clickable entry stays in that entry and keeps its click.
   const paragraphOf = (text: Text): HTMLElement | null => {
     const parent = text.parentElement;
 
@@ -94,6 +204,10 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     const tagged = taggedOf(parent);
 
     if (button && tagged !== button && tagged.contains(button)) return boxInside(parent, button);
+    const entry = parent.closest<HTMLElement>('a,[role="button"]');
+    if (entry && tagged !== entry && tagged.contains(entry) && !/^(?:inline|contents|ruby)/.test(getComputedStyle(entry).display)) {
+      return linesUpChildren(entry) ? boxInside(parent, entry) : entry;
+    }
     return linesUpChildren(tagged) ? boxInside(parent, tagged) : tagged;
   };
 
@@ -212,21 +326,109 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     return {document: state?.token ?? '', language: state?.language ?? '', ...looks(state), translated: 0, remaining: 0, unsupported: 0, blocks: []};
   }
 
+  const resolvePathHops = (hops: readonly TranslationTargetHop[]): Element | null => {
+    let root: Document | ShadowRoot = document;
+    let currentEl: Element | null = null;
+    for (let i = 0; i < hops.length; i++) {
+      const hop = hops[i]!;
+      if (typeof hop === 'string') {
+        try { currentEl = root.querySelector(hop); }
+        catch { return null; }
+      } else {
+        const child: Element | null = root.children[hop.childIndex] ?? null;
+        if (!child) return null;
+        if (!hop.tail) currentEl = child;
+        else {
+          try { currentEl = child.querySelector(`:scope > ${hop.tail}`); }
+          catch { return null; }
+        }
+      }
+      if (!currentEl) return null;
+      if (i < hops.length - 1) {
+        if (!currentEl.shadowRoot) return null;
+        root = currentEl.shadowRoot;
+      }
+    }
+    return currentEl;
+  };
+
+  const resolveScopeTarget = (spec: ResolvedTranslationTarget): Element => {
+    const sideagent = (globalThis as typeof globalThis & { __sideagent?: { refs?: Map<number, Element>; dom?: { resolve?: (target: string) => Element | null } } }).__sideagent;
+    if (spec.kind === 'path') {
+      const el = resolvePathHops(spec.hops);
+      if (!el || !el.isConnected) throw new Error(`目标引用 ${spec.raw} 已失效，未翻译页面。请重新 snapshot 后重试。`);
+      return el;
+    }
+    if (spec.kind === 'ref') {
+      const el = sideagent?.refs?.get(spec.n);
+      if (!el || !el.isConnected) throw new Error(`目标引用 ${spec.raw} 已失效，未翻译页面。请重新 snapshot 后重试。`);
+      return el;
+    }
+    if (spec.kind === 'selector') {
+      let matches: NodeListOf<Element>;
+      try { matches = document.querySelectorAll(spec.selector); }
+      catch { throw new Error(`无效的目标选择器：${spec.raw}，未翻译页面。`); }
+      if (!matches.length) throw new Error(`找不到目标元素 ${spec.raw}，未翻译页面。`);
+      if (matches.length > 1) throw new Error(`目标选择器 ${spec.raw} 在页面上匹配到 ${matches.length} 处，请传入更精确的 @ref 或唯一选择器，未翻译页面。`);
+      return matches[0]!;
+    }
+    const el = sideagent?.dom?.resolve?.(spec.target) ?? null;
+    if (!el || !el.isConnected) throw new Error(`找不到目标元素 ${spec.raw}，未翻译页面。`);
+    return el;
+  };
+
+  const fallbackTargetSpecs = (rawTargets: readonly string[]): ResolvedTranslationTarget[] => rawTargets.map(raw => {
+    const trimmed = raw.trim();
+    const refMatch = /^@e?(\d+)$/i.exec(trimmed);
+    if (refMatch) return { raw, kind: 'ref', n: Number(refMatch[1]) };
+    if (trimmed.startsWith('loc=css:')) return { raw, kind: 'selector', selector: trimmed.slice('loc=css:'.length).trim() };
+    if (/^(?:loc=|xpath=|text=)/.test(trimmed)) return { raw, kind: 'domops', target: trimmed };
+    return { raw, kind: 'selector', selector: trimmed };
+  });
+
   const resolveScope = () => {
     if (!command.scope) return undefined;
     if (new URL(command.scope.url).href !== location.href) throw new Error('原文对应的网址已变化，未翻译页面。');
+    const targetSpecs = command.scope.targets?.length
+      ? (resolvedTargets?.length === command.scope.targets.length ? resolvedTargets : fallbackTargetSpecs(command.scope.targets))
+      : [];
+    const targetEntries = targetSpecs.map(spec => ({ raw: spec.raw, element: resolveScopeTarget(spec) }));
+    const roots = targetEntries.length ? new Set(targetEntries.map(entry => entry.element)) : undefined;
+    scopeRootsOverride = roots ?? null;
+    buttonKinds.clear();
+    buttonInfo.clear();
+    keptButtons.clear();
+
     const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
     const groups = readParagraphs();
     const paragraphs = [...groups].map(([element, nodes]) => ({
       element, nodes, text: normalize(nodes.map((node, index) => original(element, node, index)).join('')),
     }));
-    const scope: Scope = { url: location.href, targets: new Map() };
+    const scope: Scope = { url: location.href, targets: new Map(), ...(roots ? { roots } : {}) };
+    const oversizedElements = new Set<HTMLElement>();
+
+    for (const { raw, element: targetEl } of targetEntries) {
+      if (targetEl.closest(excluded)) throw new Error(`目标元素 ${raw} 属于输入框或代码区，不在页面上翻译。`);
+      const matched = paragraphs.filter(p => targetEl.contains(p.element) || p.nodes.some(node => targetEl.contains(node)));
+      if (!matched.length) {
+        const isButton = targetEl.matches('button') || [...keptButtons].some(btn => targetEl.contains(btn) || btn.contains(targetEl));
+        throw new Error(isButton ? `目标元素 ${raw} 是操作按钮，不在页面上翻译。` : `目标元素 ${raw} 中没有可翻译的文字，未翻译页面。`);
+      }
+      const usable = matched.filter(({ nodes }) => !tooLarge(nodes));
+      if (!usable.length) throw new Error(`目标元素 ${raw} 中的段落太长，无法在页面上翻译，未翻译页面。`);
+      for (const { element, nodes } of matched) {
+        if (tooLarge(nodes)) { oversizedElements.add(element); continue; }
+        scope.targets.set(element, nodes.map((node, index) => ({ node, original: original(element, node, index) })));
+      }
+    }
+    if (oversizedElements.size) scope.skipped = oversizedElements.size;
+
     const compact = (text: string) => text.replace(/\s+/g, '');
 
     // WHY: a quote may run across the columns of one entry, such as its time, title and summary.
-    const acrossColumns = (quote: string) => {
+    const acrossColumns = (quote: string, pool: typeof paragraphs = paragraphs) => {
       const entries = new Map<HTMLElement, typeof paragraphs>();
-      for (const p of paragraphs) {
+      for (const p of pool) {
         const entry = p.element.closest<HTMLElement>('button') ?? taggedOf(p.element);
         if (entry !== p.element) entries.set(entry, [...(entries.get(entry) ?? []), p]);
       }
@@ -246,9 +448,11 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
       return found.length === 1 ? found[0]! : [];
     };
 
-    for (const quote of command.scope.quotes) {
+    const targetPool = targetEntries.length ? paragraphs.filter(p => scope.targets.has(p.element)) : [];
+    for (const quote of command.scope.quotes ?? []) {
       const direct = paragraphs.filter(p => p.text.includes(normalize(quote)));
-      const matches = direct.length ? direct : acrossColumns(compact(quote));
+      if (direct.length > 1 && targetEntries.length && direct.some(p => scope.targets.has(p.element))) continue;
+      const matches = direct.length ? direct : (acrossColumns(compact(quote)).length ? acrossColumns(compact(quote)) : acrossColumns(compact(quote), targetPool));
       const excerpt = `「${[...normalize(quote)].slice(0, 40).join('')}」`;
       if (direct.length > 1) throw new Error(`原文摘录没有唯一对应的段落，请核对原文，未翻译页面。${excerpt}在页面上有 ${direct.length} 处，请引用更完整的一句。`);
       if (!matches.length) {
@@ -268,6 +472,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     return scope;
   };
   const scope = resolveScope();
+  scopeRootsOverride = undefined;
   if (command.action === 'begin' && !scope) dropManual();
 
   if (command.action === 'begin' && state && command.language && state.language !== command.language) { clear(); state = undefined; }
@@ -486,7 +691,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     const startedAt = performance.now();
     record.notePageText();
     keptButtons.clear();
-    current.skipped = syncBlocks();
+    current.skipped = syncBlocks() + (current.scope?.skipped ?? 0);
     current.controls = scopedGroups ? 0 : keptButtons.size;
     current.dirty = false;
     current.scannedAt = performance.now();

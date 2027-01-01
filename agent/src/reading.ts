@@ -1,5 +1,6 @@
 import { READING_ACT_MARKER, type ReadingEvent, type ReadingFailureStage, type ReadingTranscript } from '../../shared/reading.js';
 import { isPermanentModelError } from '../../shared/permanent-model-error.js';
+import { makeAbortReason } from '../../shared/run-trace-core.js';
 import { classifyModelError } from '../../shared/user-facing.js';
 import { SideCallError } from './side-judgment.js';
 
@@ -46,7 +47,7 @@ export class ReadingRequests {
     const threadId = transcript.threadId;
 
     if (this.active.get(threadId)?.requestId === requestId) return;
-    this.active.get(threadId)?.abort.abort();
+    this.active.get(threadId)?.abort.abort(makeAbortReason('superseded'));
     const abort = new AbortController();
     const run = { requestId, abort };
 
@@ -90,12 +91,12 @@ export class ReadingRequests {
   cancel(threadId: string, requestId: string): void {
     const run = this.active.get(threadId);
 
-    if (run?.requestId === requestId) run.abort.abort();
+    if (run?.requestId === requestId) run.abort.abort(makeAbortReason('user_cancel'));
   }
   clear(): void {
     const runs = [...this.active.values()];
     this.active.clear();
 
-    for (const run of runs) run.abort.abort();
+    for (const run of runs) run.abort.abort(makeAbortReason('user_cancel'));
   }
 }

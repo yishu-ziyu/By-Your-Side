@@ -192,3 +192,64 @@ test("PNG IHDR 头部直读宽高，跳过 createImageBitmap 二次全图解码�
     chrome.debugger.sendCommand = origSend;
   }
 });
+
+test("平滑滚动惯性在短等 1–2 帧(<=350ms)内自稳时自动重采一次成功，且坐标对齐自稳后的 scrollY", async () => {
+  const origExec = chrome.scripting.executeScript;
+  const origSend = chrome.debugger.sendCommand;
+  Object.assign(page, base, { scrollY: 300 });
+  captures = [];
+  draws = [];
+  await setWorkingTab(1);
+
+  // WHY: 模拟首次拍照期间平滑滚动从 300 漂移到 340，随后在第 1 次自稳轮询到达 360 并稳定在 360。
+  const scrollTimeline = [300, 340, 360, 360, 360];
+  let readIndex = 0;
+
+  chrome.scripting.executeScript = (async ({ args }: { args?: unknown[] }) => {
+    if (args) return [{ documentId: "d", result: undefined }];
+    const y = scrollTimeline[Math.min(readIndex, scrollTimeline.length - 1)]!;
+    readIndex += 1;
+    page.scrollY = y;
+    return [{ documentId: "d", result: { w: page.width, h: page.height, dpr: page.dpr, x: page.scrollX, y, pinch: page.pinch, pinchX: page.pinchX, pinchY: page.pinchY, seenWidth: page.width, seenHeight: page.height } }];
+  }) as unknown as typeof chrome.scripting.executeScript;
+
+  const startedAt = Date.now();
+  try {
+    const shot = await screenshot({});
+    const elapsedMs = Date.now() - startedAt;
+    assert.equal(captures.length, 2, "检测到滚动漂移后应自稳并自动重采一次");
+    assert.equal(shot.coordinates?.scroll.y, 360, "重采结果的滚动坐标必须对齐自稳后的 scrollY");
+    assert.equal(shot.coordinates?.origin.y, 360);
+    assert.ok(elapsedMs <= 350, `自稳与重采总等待应在 350ms 上限内，实测 ${elapsedMs}ms`);
+  } finally {
+    chrome.scripting.executeScript = origExec;
+    chrome.debugger.sendCommand = origSend;
+  }
+});
+
+test("页面持续滚动未稳时仅重采一次即如实报错，不无限等待", async () => {
+  const origExec = chrome.scripting.executeScript;
+  Object.assign(page, base, { scrollY: 300 });
+  captures = [];
+  draws = [];
+  await setWorkingTab(1);
+
+  let movingY = 300;
+  chrome.scripting.executeScript = (async ({ args }: { args?: unknown[] }) => {
+    if (args) return [{ documentId: "d", result: undefined }];
+    const y = movingY;
+    movingY += 25;
+    page.scrollY = y;
+    return [{ documentId: "d", result: { w: page.width, h: page.height, dpr: page.dpr, x: page.scrollX, y, pinch: page.pinch, pinchX: page.pinchX, pinchY: page.pinchY, seenWidth: page.width, seenHeight: page.height } }];
+  }) as unknown as typeof chrome.scripting.executeScript;
+
+  const startedAt = Date.now();
+  try {
+    await assert.rejects(screenshot({}), /滚动位置改变/);
+    const elapsedMs = Date.now() - startedAt;
+    assert.equal(captures.length, 2, "持续滚动时最多只重采一次后报错");
+    assert.ok(elapsedMs < 600, `持续滚动等待必须受 350ms 上限约束，实测 ${elapsedMs}ms`);
+  } finally {
+    chrome.scripting.executeScript = origExec;
+  }
+});

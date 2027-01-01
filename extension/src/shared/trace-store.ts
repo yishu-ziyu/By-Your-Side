@@ -1,6 +1,8 @@
-import { expiredSessions, type TraceSink } from "../../../shared/run-trace-core.js";
+import { detectTrafficSource, expiredSessions, type TraceSink, type TrafficSource } from "../../../shared/run-trace-core.js";
 import { redactDiagnosticJsonlLine } from "../../../shared/trace-sanitize.js";
 import { VOICE_CAPTURE_MAX_AGE_DAYS, voiceCaptureDayKey, type VoiceCaptureSink } from "../../../shared/voice-capture-core.js";
+import { pushedSelfUse } from "./core-settings.js";
+import { SELF_USE_KEY, selfUseActive } from "./self-use.js";
 
 const DB_NAME = "sideagent-diagnostics";
 
@@ -161,17 +163,31 @@ export function createVoiceCaptureSink(log: (message: string) => void): VoiceCap
   };
 }
 
-interface DiagnosticsExport { traces: string; sessions: number; traceLines: number; voice: string; voiceLines: number }
+interface DiagnosticsExport { traces: string; sessions: number; traceLines: number; voice: string; voiceLines: number; trafficSource: TrafficSource }
+
+async function resolveExportTrafficSource(): Promise<TrafficSource> {
+  if (pushedSelfUse()) return "automation";
+  try {
+    const stored = await chrome?.storage?.local?.get?.(SELF_USE_KEY);
+    if (selfUseActive(stored?.[SELF_USE_KEY])) return "automation";
+  } catch {  }
+  return detectTrafficSource();
+}
 
 export async function exportDiagnostics(): Promise<DiagnosticsExport> {
   const db = await openDb();
   const names = await sessionNames(db);
   const tx = db.transaction([LINES, VOICE]);
-  const [traceRows, voiceRows] = await Promise.all([result(tx.objectStore(LINES).getAll()) as Promise<LineRow[]>, result(tx.objectStore(VOICE).getAll()) as Promise<VoiceRow[]>]);
+  const [traceRows, voiceRows, trafficSource] = await Promise.all([
+    result(tx.objectStore(LINES).getAll()) as Promise<LineRow[]>,
+    result(tx.objectStore(VOICE).getAll()) as Promise<VoiceRow[]>,
+    resolveExportTrafficSource(),
+  ]);
 
   return {
     traces: traceRows.map((row) => redactDiagnosticJsonlLine(row.line)).join(""), sessions: names.length, traceLines: traceRows.length,
     voice: voiceRows.map((row) => redactDiagnosticJsonlLine(row.line)).join(""), voiceLines: voiceRows.length,
+    trafficSource,
   };
 }
 

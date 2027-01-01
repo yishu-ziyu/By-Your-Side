@@ -9,6 +9,7 @@ import type { ModelRequestObservation } from "./model-request-trace.js";
 import { observedHistory, type ToolMode, type TurnFault } from "./tool-turn.js";
 import type { PiSessionPersistence } from "./pi-session-persistence.js";
 import { MODEL_FIRST_EVENT_MS, MODEL_HEDGE_MS, MODEL_STALL_AFTER_START_MS, MODEL_STALL_MID_STREAM_MS, MODEL_STREAM_PROGRESS } from "../../shared/timeouts.js";
+import { makeAbortReason, parseAbortReason, type ModelAbortReason } from "../../shared/run-trace-core.js";
 
 export interface AgentLoopOptions {
   models: ModelPort;
@@ -214,6 +215,10 @@ function waitForRoute(route: Promise<void>, signal: AbortSignal): Promise<void> 
   });
 }
 
+function outerAbortReason(outer: AbortSignal | undefined): ModelAbortReason {
+  return parseAbortReason(outer?.reason) ?? "user_cancel";
+}
+
 function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefined, timeoutMs: number, hedgeMs: number, start: (signal: AbortSignal, onProviderStreamEvent: (progress: boolean) => void, hedge: boolean, onQueued?: ModelQueueOptions["onQueued"]) => AssistantMessageEventStream, onCut?: (cut: () => boolean, live: boolean) => void, onHedge?: (record: ModelHedgeRecord) => void, pendingTextRoute?: AgentLoopOptions['pendingTextRoute'], isCongested?: () => boolean): AssistantMessageEventStream {
   type Attempt = { controller: AbortController; phase: "pending" | "started" | "inactive"; hedge: boolean; held: AssistantMessageEvent[] };
 
@@ -237,9 +242,13 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
   let partial: AssistantMessage | null = null;
   const blanks = new Map<number, number>();
 
-  const cancel = () => { for (const attempt of attempts) attempt.controller.abort(); };
+  const cancel = (reason: ModelAbortReason = outerAbortReason(outer)) => {
+    const tagged = makeAbortReason(reason);
+    for (const attempt of attempts) attempt.controller.abort(tagged);
+  };
+  const onOuterAbort = () => cancel(outerAbortReason(outer));
 
-  if (!outer?.aborted) outer?.addEventListener("abort", cancel, { once: true });
+  if (!outer?.aborted) outer?.addEventListener("abort", onOuterAbort, { once: true });
 
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -250,7 +259,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     clearTimeout(hedgeTimer);
     clearTimeout(timer);
     clearTimeout(stallTimer);
-    outer?.removeEventListener("abort", cancel);
+    outer?.removeEventListener("abort", onOuterAbort);
     onCut?.(cutText, false);
     out.end();
 
@@ -270,31 +279,31 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     stopReason: "stop", timestamp: Date.now(),
   });
 
-  const fail = (errorMessage: string) => {
+  const fail = (errorMessage: string, reason: ModelAbortReason = "error") => {
     if (phase !== "open") return;
     phase = "closing";
     out.push({ type: "error", reason: "error", error: { ...emptyMessage(), stopReason: "error", errorMessage } });
-    cancel();
+    cancel(reason);
     finish();
   };
 
   const othersLive = (attempt: Attempt) => attempts.some(other => other !== attempt && other.phase !== "inactive");
 
-  const drop = (attempt: Attempt) => {
+  const drop = (attempt: Attempt, reason: ModelAbortReason) => {
     attempt.phase = "inactive";
-    attempt.controller.abort();
+    attempt.controller.abort(makeAbortReason(reason));
   };
 
   const arm = () => {
     const { at, message } = hedgeDeadline && hedgeDeadline.at > deadline.at ? hedgeDeadline : deadline;
     clearTimeout(timer);
-    timer = setTimeout(() => fail(message), Math.max(0, at - Date.now()));
+    timer = setTimeout(() => fail(message, "timeout"), Math.max(0, at - Date.now()));
   };
 
   const alive = () => {
     if (phase !== "open") return;
     clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => fail(idleMessage), MODEL_STALL_MID_STREAM_MS);
+    stallTimer = setTimeout(() => fail(idleMessage, "timeout"), MODEL_STALL_MID_STREAM_MS);
   };
 
   const win = (attempt: Attempt) => {
@@ -303,13 +312,13 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     clearTimeout(hedgeTimer);
     clearTimeout(timer);
 
-    for (const other of attempts) if (other !== attempt) drop(other);
+    for (const other of attempts) if (other !== attempt) drop(other, "hedge_loser");
   };
 
   const launch = (hedge: boolean, onQueued?: ModelQueueOptions["onQueued"]) => {
     const attempt: Attempt = { controller: new AbortController(), phase: "pending", hedge, held: [] };
 
-    if (outer?.aborted) attempt.controller.abort();
+    if (outer?.aborted) attempt.controller.abort(makeAbortReason(outerAbortReason(outer)));
     attempts.push(attempt);
 
     const activity = (progress: boolean) => {
@@ -336,7 +345,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
       if (!hedge) {
         releaseSlot();
         clearTimeout(timer);
-        outer?.removeEventListener("abort", cancel);
+        outer?.removeEventListener("abort", onOuterAbort);
         throw error;
       }
 
@@ -354,7 +363,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     phase = "closing";
     const message: AssistantMessage = written ? { ...structuredClone(partial!), stopReason: "stop" } : { ...emptyMessage(), ...(partial ? { usage: structuredClone(partial.usage) } : {}) };
     out.push({ type: "done", reason: "stop", message });
-    cancel();
+    cancel("superseded");
     finish();
 
     return true;
@@ -374,13 +383,13 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
           if (event.type === "error") {
             if (attempt.hedge) hedgeError = event.error.errorMessage;
             if (othersLive(attempt)) {
-              drop(attempt);
+              drop(attempt, "error");
               break;
             }
             // WHY: 最后一个存活请求也返回错误时不得标记为获胜，保证双败场景正确落入 winner=none 退避路径。
             phase = "closing";
             out.push(event);
-            cancel();
+            cancel("error");
             finish();
             break;
           }

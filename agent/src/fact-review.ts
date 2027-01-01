@@ -1,6 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { answerIdOf, type AnswerCheckHost } from "./answer-check-host.js";
-import { appendCorrections, canFactCheckModel, checkFacts, runStartIndex, seenThisRun, worthChecking, type FactCheckInput } from "./fact-check.js";
+import { appendCorrections, canFactCheckModel, checkFacts, collectVisitedUrlsFromMessages, runStartIndex, secondarySourceRuleIssue, seenThisRun, worthChecking, type FactCheckInput } from "./fact-check.js";
 import { lastAssistantError, type AgentEndEvent } from "./run-messages.js";
 import { hydrateToolImages } from "./tool-image-ref.js";
 
@@ -61,7 +61,9 @@ export class FactReview {
       input.pageNow = knownPage ?? await this.readPage();
       if (!current() || run.streaming() || run.userHasPage()) return skip("busy");
       const problems = await checkFacts(side, model, input, AbortSignal.timeout(100_000));
-      trace.recordAt(correlation, "fact_check", { ms: Date.now() - startedAt, problems: problems.length, findings: problems, pageNow: input.pageNow.length > 0, ...facts });
+      const observedUrls = collectVisitedUrlsFromMessages(currentSlice, [run.snapshot()?.goalPage?.url, seen.text, input.pageNow]);
+      const secondaryIssue = secondarySourceRuleIssue({ goals: [request], answer, urls: observedUrls });
+      trace.recordAt(correlation, "fact_check", { ms: Date.now() - startedAt, problems: problems.length, findings: problems, pageNow: input.pageNow.length > 0, ...(secondaryIssue ? { secondarySourceAdvisory: true, secondaryUrls: secondaryIssue.urls } : {}), ...facts });
       const latestId = this.latestDelivery()?.id;
 
       if (!current() || run.streaming() || (answerId && latestId && latestId !== answerId)) {
@@ -70,7 +72,10 @@ export class FactReview {
         return;
       }
 
-      const replacement = problems.length ? appendCorrections(answer, problems) : undefined;
+      const withCorrections = problems.length ? appendCorrections(answer, problems) : answer;
+      const replacement = secondaryIssue
+        ? `${withCorrections}\n\n${secondaryIssue.advisory}`
+        : (problems.length ? withCorrections : undefined);
 
       if (replacement) {
         await this.noteRevised(replacement);

@@ -764,3 +764,111 @@ test("settings 轻量目录索引 <30 KB、能力判定与 model-roles 完全一
     }
   }
 });
+
+test("model-runtime reportCall 在 model_call 上准确写入细分 abortReason（含 stream 拒绝与 complete 超时）", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const { createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
+  const { makeAbortReason } = await import("../../../shared/run-trace-core.js");
+  const runtime = createModelRuntime(() => {});
+  await runtime.credentials.load({
+    "kimi-coding": { type: "api_key", key: "k-test" },
+  });
+  const cfg = { provider: "kimi-coding", modelId: "kimi-for-coding" };
+
+  const observed: Array<{ job: string; outcome: string; abortReason?: string }> = [];
+  const basePort = runtime.createCoreModels(() => cfg, () => null, () => null);
+  assert.ok(basePort.observe);
+  const port = basePort.observe({
+    onWait: () => {},
+    onCall: (record) => {
+      const tagged = record as typeof record & { abortReason?: string };
+      observed.push({
+        job: record.job,
+        outcome: record.outcome,
+        ...(tagged.abortReason ? { abortReason: tagged.abortReason } : {}),
+      });
+    },
+  });
+  const model = port.getModel("kimi-coding", "kimi-for-coding")!;
+
+  let triggerOnStream: (() => void) | null = null;
+  runtime.models.streamSimple = ((_m: unknown, _c: unknown, opts?: { signal?: AbortSignal }) => {
+    if (triggerOnStream) {
+      const trigger = triggerOnStream;
+      triggerOnStream = null;
+      trigger();
+    }
+    if (opts?.signal?.aborted && opts.signal.reason === makeAbortReason("superseded")) {
+      return {
+        async *[Symbol.asyncIterator]() {},
+        result: () => Promise.reject(new Error("aborted stream")),
+      };
+    }
+    const stream = createAssistantMessageEventStream();
+    const message = {
+      role: "assistant" as const,
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      timestamp: 1,
+      stopReason: opts?.signal?.aborted ? ("aborted" as const) : ("stop" as const),
+      content: opts?.signal?.aborted ? [] : [{ type: "text" as const, text: "ok" }],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+    if (opts?.signal?.aborted) stream.push({ type: "error", reason: "aborted", error: message });
+    else stream.push({ type: "done", reason: "stop", message });
+    stream.end();
+    return stream;
+  }) as unknown as typeof runtime.models.streamSimple;
+
+  let abortOnNextComplete: (() => void) | null = null;
+  runtime.models.completeSimple = (async (_m, _c, opts) => {
+    if (abortOnNextComplete) {
+      const trigger = abortOnNextComplete;
+      abortOnNextComplete = null;
+      trigger();
+    }
+    if (opts?.signal?.aborted) throw new Error("request timed out");
+    return {
+      role: "assistant" as const,
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      timestamp: 1,
+      stopReason: "stop" as const,
+      content: [{ type: "text" as const, text: "ok" }],
+      usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+  }) as typeof runtime.models.completeSimple;
+
+  const hedgeCtl = new AbortController();
+  triggerOnStream = () => hedgeCtl.abort(makeAbortReason("hedge_loser"));
+  await port.streamSimple(model, { messages: [] }, { job: "main_hedge", signal: hedgeCtl.signal } as never).result();
+
+  const userCtl = new AbortController();
+  triggerOnStream = () => userCtl.abort(makeAbortReason("user_cancel"));
+  await port.streamSimple(model, { messages: [] }, { job: "main", signal: userCtl.signal } as never).result();
+
+  const supersededCtl = new AbortController();
+  triggerOnStream = () => supersededCtl.abort(makeAbortReason("superseded"));
+  port.streamSimple(model, { messages: [] }, { job: "main", signal: supersededCtl.signal } as never);
+  await new Promise((r) => setTimeout(r, 15));
+
+  await port.streamSimple(model, { messages: [] }, { job: "main" } as never).result();
+  await new Promise((r) => setTimeout(r, 15));
+
+  const timeoutCtl = new AbortController();
+  abortOnNextComplete = () => timeoutCtl.abort(new DOMException("timed out", "TimeoutError"));
+  await assert.rejects(() => port.completeSimple(model, { messages: [] }, { job: "side_judge", signal: timeoutCtl.signal } as never));
+
+  await port.completeSimple(model, { messages: [] }, { job: "side_ok" } as never);
+
+  assert.deepEqual(observed, [
+    { job: "main_hedge", outcome: "aborted", abortReason: "hedge_loser" },
+    { job: "main", outcome: "aborted", abortReason: "user_cancel" },
+    { job: "main", outcome: "aborted", abortReason: "superseded" },
+    { job: "main", outcome: "ok" },
+    { job: "side_judge", outcome: "aborted", abortReason: "timeout" },
+    { job: "side_ok", outcome: "ok" },
+  ]);
+});

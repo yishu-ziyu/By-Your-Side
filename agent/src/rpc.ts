@@ -15,7 +15,7 @@ export function guideResultForModel(message: ToolResultMessage): ToolResultMessa
   return { ...message, content: [...message.content.slice(0, -1), { type: "text", text: USER_WAIT_ABORTED_RESULT_TEXT }] };
 }
 
-const SLOW_TOOLS: ReadonlySet<string> = new Set(["navigate", "screenshot"]);
+const SLOW_TOOLS: ReadonlySet<string> = new Set(["navigate", "screenshot", "video_keyframes"]);
 
 interface ToolCallFrame {
   voiceFill?: true;
@@ -102,6 +102,7 @@ const DEFAULT_TAB_TOOLS: ReadonlySet<string> = new Set([
   "read_elements",
   "network",
   "video_captions",
+  "video_keyframes",
   "page_operation",
   "page_translation",
   "close_tab", "click", "double_click", "drag", "upload_file", "cdp", "hover", "fill", "type_text", "press_key", "scroll",
