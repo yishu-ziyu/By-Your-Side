@@ -102,6 +102,39 @@ async function maybeShowOpenedTab(
   await call("switch_tab", { tabId: opened.tabId, show: true }, stepId);
 }
 
+function extractProgramImageResult(
+  canonical: string,
+  result: unknown,
+  fallbackValue: unknown,
+  images: Array<{ type: "image"; data: string; mimeType: string }>,
+  imageSources: Array<{ imageIndex: number; tabId?: number; url?: string; width?: number; height?: number }>,
+): unknown {
+  if ((canonical !== "screenshot" && canonical !== "video_keyframes") || !result || typeof result !== "object" || !("imageBase64" in result)) {
+    return fallbackValue;
+  }
+  const shot = result as Record<string, unknown>;
+  const data = shot.imageBase64;
+  const mediaType = typeof shot.mediaType === "string" ? shot.mediaType : "image/png";
+  const width = typeof shot.pixelWidth === "number" ? shot.pixelWidth : typeof shot.width === "number" ? shot.width : undefined;
+  const height = typeof shot.pixelHeight === "number" ? shot.pixelHeight : typeof shot.height === "number" ? shot.height : undefined;
+
+  if (typeof data === "string") {
+    images.push({ type: "image", data, mimeType: mediaType });
+    imageSources.push({
+      imageIndex: images.length,
+      ...(typeof shot.tabId === "number" ? { tabId: shot.tabId } : {}),
+      ...(typeof shot.url === "string" ? { url: redactUrlCredentials(shot.url) } : {}),
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+    });
+  }
+  const meta = { ...shot };
+  delete meta.imageBase64;
+  return typeof data === "string"
+    ? { ...meta, image: "attached to program result", imageIndex: images.length }
+    : meta;
+}
+
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
 
@@ -1182,24 +1215,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
           guard();
         }
 
-        if (name === "screenshot" && result && typeof result === "object" && "imageBase64" in result) {
-          const shot = result as Record<string, unknown>;
-          const data = shot.imageBase64;
-          const mediaType = typeof shot.mediaType === "string" ? shot.mediaType : "image/png";
-
-          if (typeof data === "string") {
-            images.push({ type: "image", data, mimeType: mediaType });
-            imageSources.push({ imageIndex: images.length,
-              ...(typeof shot.tabId === "number" ? { tabId: shot.tabId } : {}),
-              ...(typeof shot.url === "string" ? { url: redactUrlCredentials(shot.url) } : {}),
-              ...(typeof shot.pixelWidth === "number" ? { width: shot.pixelWidth } : {}),
-              ...(typeof shot.pixelHeight === "number" ? { height: shot.pixelHeight } : {}),
-            });
-          }
-          const meta = { ...shot };
-          delete meta.imageBase64;
-          value = { ...meta, image: "attached to program result", imageIndex: images.length };
-        }
+        value = extractProgramImageResult(canonical, result, value, images, imageSources);
 
         // WHY: a read hands back what the expression returned. Programs used it as such, and with a wrapper around it they clicked on "[object Object]".
         if (canonical === "js") value = (value as { value?: unknown } | null)?.value;

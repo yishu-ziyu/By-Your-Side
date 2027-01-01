@@ -48,9 +48,19 @@ export function translationInPage(
   let state = world.__bysTranslationState;
   const record = globalThis.__bysTranslation as TranslationRecord;
 
+  const segmentForNode = (element: HTMLElement, node: Text, index: number): Segment | undefined => {
+    const direct = state?.blocks.get(element)?.segments[index];
+    if (direct?.node === node) return direct;
+    const owned = record.segmentOf.get(node) as Segment | undefined;
+    if (owned?.node === node && state) {
+      for (const block of state.blocks.values()) if (block.segments.includes(owned)) return owned;
+    }
+    return undefined;
+  };
+
   const original = (element: HTMLElement, node: Text, index: number) => {
-    const segment = state?.blocks.get(element)?.segments[index];
-    return segment?.node === node && node.data === (state?.mode === 'translated' ? segment.translation ?? segment.original : segment.original) ? segment.original : node.data;
+    const segment = segmentForNode(element, node, index);
+    return segment && node.data === (state?.mode === 'translated' ? segment.translation ?? segment.original : segment.original) ? segment.original : node.data;
   };
 
   const excluded = 'script,style,noscript,textarea,input,select,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
@@ -740,6 +750,15 @@ export function translationInPage(
       if (block) continue;
 
       if (tooLarge(nodes) || (current.reverted.get(element) ?? 0) >= 2) { skipped++; continue; }
+
+      // WHY: narrower/broader scope overlapping an already-translated block must restore and release the old owner first so original text is preserved.
+      const nodeSet = new Set(nodes);
+      for (const [otherElement, otherBlock] of [...current.blocks]) {
+        if (otherElement !== element && otherBlock.segments.some(s => nodeSet.has(s.node))) {
+          undo(otherBlock);
+          current.blocks.delete(otherElement);
+        }
+      }
 
       const id = String(++current.next);
       const segments = nodes.map((node, i) => ({id: `${id}:${i}`, node, original: node.data}));

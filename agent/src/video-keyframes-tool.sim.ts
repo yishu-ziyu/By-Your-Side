@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ToolContract } from "../../shared/protocol.js";
+import { runBrowserProgram } from "./browser-program.js";
 import { createVideoKeyframesTool } from "./video-keyframes-tool.js";
 
 test("video_keyframes 工具剥离 details.imageBase64 并返回带时间戳清单的 Contact Sheet 图像", async () => {
@@ -64,4 +65,36 @@ test("video_keyframes 工具在跨域污染降级无图时仅返回精确时间�
   assert.equal(result.content[0]?.type, "text");
   assert.match((result.content[0] as { text: string }).text, /cross_origin_tainted/);
   assert.match((result.content[0] as { text: string }).text, /00:08\.2/);
+});
+
+test("browser_run 调用 browser.videoKeyframes / browser.video_keyframes 时提取图片附件并剥离 JSON 中的 imageBase64", async () => {
+  const payload: ToolContract["video_keyframes"]["data"] = {
+    tabId: 7,
+    url: "https://video.example/prog",
+    title: "Program Clip",
+    videoCount: 1,
+    currentTime: 2,
+    duration: 12,
+    paused: true,
+    videoWidth: 640,
+    videoHeight: 360,
+    range: { startSec: 0, endSec: 6 },
+    timestamps: [0, 3, 6],
+    grid: { cols: 3, rows: 1, tileWidth: 480, tileHeight: 270 },
+    imageBase64: "V0VCUF9QUk9H",
+    mediaType: "image/webp",
+    width: 1456,
+    height: 278,
+  };
+  const res = await runBrowserProgram({
+    code: "return await browser.videoKeyframes({ startSec: 0, endSec: 6, count: 3 });",
+    call: async (name) => {
+      assert.equal(name, "video_keyframes");
+      return payload;
+    },
+  });
+  assert.deepEqual(res.images, [{ type: "image", data: "V0VCUF9QUk9H", mimeType: "image/webp" }]);
+  assert.equal("imageBase64" in (res.value as Record<string, unknown>), false);
+  assert.equal((res.value as Record<string, unknown>).imageIndex, 1);
+  assert.deepEqual(res.imageSources, [{ imageIndex: 1, tabId: 7, url: "https://video.example/prog", width: 1456, height: 278 }]);
 });

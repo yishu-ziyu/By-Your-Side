@@ -615,3 +615,37 @@ for (const mode of ["bilingual", "translated"] as const) {
     assert.equal(paragraph.textContent, "Translate this BUT LEAVE THIS ALONE");
   });
 }
+
+test("translated: narrowing scope onto an inline descendant of an already-translated paragraph preserves Original on restore", async () => {
+  const selected = h("span", { ...inline, id: "selected" }, "Original");
+  const paragraph = h("p", { id: "whole-p" }, selected, " outside");
+  installFakePage(h("body", {}, paragraph));
+
+  // WHY: first translate the full paragraph in translated-only mode, then narrow scope onto #selected without losing the true original text.
+  Object.assign(globalThis, { __bysTranslation: undefined, __bysTranslationState: undefined });
+  let receipt = await pageTranslation({ action: "begin", tabId: 1, mode: "translated" }, "lead");
+  const collected1 = await pageTranslation({ action: "collect", tabId: 1, document: receipt.document, maxBlocks: 8 }, "lead");
+  await pageTranslation({
+    action: "apply",
+    tabId: 1,
+    document: receipt.document,
+    translations: collected1.blocks.flatMap(b => b.segments.map(s => ({ id: s.id, text: `初译：${s.text}` }))),
+  }, "lead");
+  assert.equal(selected.textContent, "初译：Original");
+
+  receipt = await pageTranslation({ action: "begin", tabId: 1, mode: "translated", scope: { url: location.href, targets: ["#selected"] } }, "lead");
+  const collected2 = await pageTranslation({ action: "collect", tabId: 1, document: receipt.document, maxBlocks: 8 }, "lead");
+  assert.deepEqual(collected2.blocks.flatMap(b => b.segments.map(s => s.text)), ["Original"]);
+  await pageTranslation({
+    action: "apply",
+    tabId: 1,
+    document: receipt.document,
+    translations: collected2.blocks.flatMap(b => b.segments.map(s => ({ id: s.id, text: `精译：${s.text}` }))),
+  }, "lead");
+  assert.equal(selected.textContent, "精译：Original");
+  assert.equal(paragraph.textContent, "精译：Original outside");
+
+  await pageTranslation({ action: "restore", tabId: 1 }, "lead");
+  assert.equal(selected.textContent, "Original");
+  assert.equal(paragraph.textContent, "Original outside");
+});
