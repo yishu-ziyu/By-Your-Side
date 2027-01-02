@@ -1462,7 +1462,7 @@ if(required.includes(key))candidates.set(key,attachment);
     return !!model && model.provider === target.provider && model.id === target.modelId && (target.provider !== "custom" || model.baseUrl === target.baseUrl);
   }
 
-  async availableModels(): Promise<ModelOption[]> {
+  async availableModels(currentModel = this.modelName()): Promise<ModelOption[]> {
     if (!this.modelRuntime) return [];
 
     try {
@@ -1474,12 +1474,36 @@ if(required.includes(key))candidates.set(key,attachment);
         modelId: m.id,
         name: m.name,
         ...(thinkingChoice(m) ? { thinking: thinkingChoice(m) } : {}),
-      })), this.modelName());
+      })), currentModel);
     } catch (err) {
       console.error(`[sideagent] 枚举可用模型失败：${err instanceof Error ? err.message : String(err)}`);
 
       return [];
     }
+  }
+
+  async resolveModelSelection(modelId: string): Promise<{ model: string; models: ModelOption[]; thinking: import('../../shared/protocol.js').ThinkingInfo }> {
+    if (!this.session || !this.modelRuntime) {
+      throw new Error(this.guidanceMessage());
+    }
+
+    const slash = modelId.indexOf("/");
+
+    if (slash <= 0 || slash === modelId.length - 1) {
+      throw new Error(`模型标识无效：${modelId}（需要 provider/id 格式）`);
+    }
+
+    const model = this.modelRuntime.getModel(modelId.slice(0, slash), modelId.slice(slash + 1));
+
+    if (!model) {
+      throw new Error(`模型不存在或未配置凭据：${modelId}`);
+    }
+
+    const resolved = `${model.provider}/${model.id}`;
+    const base = this.mainEffort.base(model);
+    const models = await this.availableModels(resolved);
+
+    return { model: resolved, models, thinking: { model: resolved, base, actual: base } };
   }
 
   async setModel(modelId: string): Promise<void> {

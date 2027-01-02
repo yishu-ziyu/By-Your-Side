@@ -756,7 +756,12 @@ const transport = new Uplink({
 
    const cid = msg.conversationId ?? "default";
 
-   if (msg.type === "model_info") latestModelInfo.set(cid, msg);
+   if (msg.type === "model_info") {
+     latestModelInfo.set(cid, msg);
+     if (msg.model && helloSnapshot) {
+       helloSnapshot = { ...helloSnapshot, model: msg.model, ...(msg.models?.length ? { models: msg.models } : {}) };
+     }
+   }
 
    if (!shouldInstantiateController(msg, cid)) return;
    const c = controller(cid);
@@ -986,13 +991,24 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   }
   const requested = synced ? synced.targetId : routed.kind === "client" ? routed.msg?.conversationId : "conversationId" in routed ? routed.conversationId : undefined;
   const targetId = validConversationId(requested) ? requested : selectedAtReceipt;
-  const target = targetId === "default"
-    || (routed.kind === "sync" && (routed.blank || !conversationSummariesLoaded || summaryById.has(targetId) || knownStoredHistoryIds.has(targetId)))
+  // WHY: keep panel target resolution extracted so routePanelPortMessage stays simple while never dropping blank/evicted model switches.
+  const target = canOpenPanelController(targetId, selectedAtReceipt, routed)
     ? controller(targetId)
     : controllers.get(targetId);
 
   if (!target) return;
   void target.ready.then(() => target.handlePanelMessage(port, routed));
+}
+
+function canOpenPanelController(targetId: string, selectedAtReceipt: string, routed: PanelToBg): boolean {
+  if (targetId === "default") return true;
+  if (routed.kind === "sync") {
+    return Boolean(routed.blank || !conversationSummariesLoaded || summaryById.has(targetId) || knownStoredHistoryIds.has(targetId));
+  }
+  if (routed.kind === "client" && (routed.msg?.type === "set_model" || routed.msg?.type === "set_thinking")) {
+    return targetId === selectedAtReceipt || summaryById.has(targetId);
+  }
+  return false;
 }
 
 chrome.runtime.onConnect.addListener(port => {
@@ -2555,7 +2571,11 @@ function handleConnState(state: ConnState, detail?: string): void {
 let lastModelInfo: Extract<ServerMessage, { type: "model_info" }> | null = latestModelInfo.get(conversationId) ?? null;
 
 function noteHelloOk(msg: Extract<ServerMessage, { type: "hello_ok" }>): void {
-  lastHelloOk = { version: msg.version, model: conversationId === "default" ? msg.model : lastModelInfo?.model, models: msg.models };
+  const isKnownHistory = summaryById.has(conversationId) || knownStoredHistoryIds.has(conversationId);
+  const resolvedModel = conversationId === "default"
+    ? msg.model
+    : lastModelInfo?.model ?? (!isKnownHistory ? msg.model : summaryById.get(conversationId)?.model);
+  lastHelloOk = { version: msg.version, model: resolvedModel, models: msg.models };
 
   if (msg.models && conversationId === "default" && !lastModelInfo) {
     lastModelInfo = { type: "model_info", model: msg.model, models: msg.models };

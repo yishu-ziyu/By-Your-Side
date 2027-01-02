@@ -7,7 +7,7 @@ import type { TaskActionRequest, TaskReceipt } from "../../../shared/task-action
 import { PROBE_TIMEOUT_MS, probeModel, type createModelRuntime, type ModelRuntime } from "./model-runtime.js";
 import { GPT_LIVE_MODEL } from "../../../shared/voice.js";
 import type { LiveModel } from "./live-models.js";
-import { CUSTOM_ENDPOINT_ENV, INPROC_KEEPALIVE_MS, INPROC_PORT_NAME, modelCredential, resolveVoiceModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
+import { CUSTOM_ENDPOINT_ENV, CUSTOM_PROVIDER_ID, INPROC_KEEPALIVE_MS, INPROC_PORT_NAME, modelCredential, resolveVoiceModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
 import { BrowserSocket } from "./voice/browser-socket.js";
 import { VoiceCaptureRecorder } from "../../../shared/voice-capture-core.js";
 import { createVoiceCaptureSink } from "../shared/trace-store.js";
@@ -71,6 +71,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
   const cancelKeySave = (id: string) => { cancelledKeySaves.add(id); try { client?.port.postMessage({ type: "inproc_key_cancel", requestId: id }); } catch {  } };
   let voiceConfigured = false;
   let voiceModel: unknown;
+  let pendingClientModel: string | null = null;
   const deferredCreates: ClientMessage[] = [];
 
   const log = (message: string) => console.debug("[sideagent]", message);
@@ -178,6 +179,10 @@ export function startInprocHost(deps: InprocHostDeps): void {
       observe: msg => {
         if (msg.type === "voice" && msg.event.kind === "diag") voiceCapture.record(msg.voiceId, msg.conversationId ?? "default", msg.event.record);
         if (msg.type === "agent_event" && (msg.event.kind === "agent_end" || msg.event.kind === "error") && isLeadSession(msg.sessionId)) clearModelImageCache();
+        if (msg.type === "model_info" && msg.model && msg.model === pendingClientModel) {
+          pendingClientModel = null;
+          commitSelectedMainModel(msg.model);
+        }
       },
       onVoiceCommand: (msg, conversationId) => {
         if (msg.command.kind === "capture") {
@@ -335,22 +340,51 @@ export function startInprocHost(deps: InprocHostDeps): void {
     try { port?.postMessage({ type: "inproc_model_list", requestId, results: Object.fromEntries(results.filter(([, live]) => live !== undefined)) }); } catch {  }
   }
 
+  async function applyInprocCatalog(message: Extract<Inbound, { type: "inproc_catalog" }>): Promise<void> {
+    await models.applyCodexCatalog(message.codexCatalog);
+    models.applyCustomCatalog(message.customCatalog);
+    models.applyOpenDesignCatalog(message.opendesignCatalog);
+    models.applyAntigravityCatalog(message.antigravityCatalog);
+    applyLiveModels(message.liveModels);
+    const core = activeCore();
+    if (core) {
+      await core.conversations.refreshCatalogModels();
+      if (client) client.connection.send({ type: "model_info", models: await core.session.availableModels() });
+    }
+  }
+
+  async function prepareSelectedMainModel(rawModel: string): Promise<void> {
+    const slash = rawModel.indexOf("/");
+    if (slash <= 0 || slash === rawModel.length - 1) return;
+    pendingClientModel = rawModel;
+    await models.ensureProvider(rawModel.slice(0, slash));
+  }
+
+  function commitSelectedMainModel(rawModel: string): void {
+    const slash = rawModel.indexOf("/");
+    if (slash <= 0 || slash === rawModel.length - 1) return;
+    const provider = rawModel.slice(0, slash);
+    const modelId = rawModel.slice(slash + 1);
+    const target = models.models.getModel(provider, modelId);
+    if (!target) return;
+    // WHY: 仅在会话确认切换成功后才更新内存主模型并写回存储，避免故障自动回退或无效模型污染持久配置，同时保证新开会话与休眠唤醒保持新选模型。
+    const next = modelConfig({
+      provider,
+      modelId,
+      ...(provider === CUSTOM_PROVIDER_ID
+        ? { baseUrl: target.baseUrl || selected?.baseUrl || storedConnections[CUSTOM_PROVIDER_ID]?.baseUrl }
+        : {}),
+    });
+    if (next && JSON.stringify(selected) !== JSON.stringify(next)) {
+      selected = next;
+      try { client?.port.postMessage({ type: "inproc_main_model", config: next }); } catch {  }
+    }
+  }
+
   async function handle(message: Inbound): Promise<void> {
     if (message.type === "inproc_key_save_result" || message.type === "inproc_sleep_check") return;
     if (message.type === "inproc_list_models") { void listModels(message.requestId, message.providers); return; }
-    if (message.type === "inproc_catalog") {
-      await models.applyCodexCatalog(message.codexCatalog);
-      models.applyCustomCatalog(message.customCatalog);
-      models.applyOpenDesignCatalog(message.opendesignCatalog);
-      models.applyAntigravityCatalog(message.antigravityCatalog);
-      applyLiveModels(message.liveModels);
-      const core = activeCore();
-      if (core) {
-        await core.conversations.refreshCatalogModels();
-        if (client) client.connection.send({ type: "model_info", models: await core.session.availableModels() });
-      }
-      return;
-    }
+    if (message.type === "inproc_catalog") { await applyInprocCatalog(message); return; }
     if (message.type === "inproc_voice") {
       voiceConfigured = message.configured;
       voiceModel = message.model;
@@ -451,6 +485,8 @@ export function startInprocHost(deps: InprocHostDeps): void {
  return; }
 
     const core = activeCore() ?? await ensureCore();
+
+    if (message.type === "set_model") await prepareSelectedMainModel(message.model);
 
     if (message.type === "hello") { if (client) core.sendHelloOk(client.connection); }
     else core.handleMessage(message);
