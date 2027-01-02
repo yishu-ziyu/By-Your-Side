@@ -312,8 +312,32 @@ try {
   await rp.cdp.send("Page.navigate", { url: `http://127.0.0.1:${siteAddress(site).port}/pinch` }, work);
   await until(async () => frameLoads > loads, 10_000, "放大练习页就绪");
   await rp.cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 }, work);
-  await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 100, y: 100, deltaX: 150, deltaY: 100 }, work);
-  const shown = await until(async () => { const v = await rp.evaluate(work, "({ scale: visualViewport.scale, left: visualViewport.offsetLeft, top: visualViewport.offsetTop })") as { scale: number; left: number; top: number }; return v.scale === 2 && v.left === 150 && v.top === 100 && v; }, 5_000, "画面放大并挪动");
+  // WHY: 不同版本 Chrome 双指放大后对 mouseWheel 的换算不同（158 直接挪 150/100，145/156 按倍数折半挪 75/50），按实测步长补发到目标偏移 (150, 100)。
+  const readPinchView = () => rp.evaluate(work, "({ scale: visualViewport.scale, left: visualViewport.offsetLeft, top: visualViewport.offsetTop })") as Promise<{ scale: number; left: number; top: number }>;
+  let ratioX = 1, ratioY = 1;
+  let shown = await readPinchView();
+  for (let step = 0; step < 4; step++) {
+    const remX = 150 - shown.left, remY = 100 - shown.top;
+    if (shown.scale === 2 && Math.abs(remX) <= 1 && Math.abs(remY) <= 1) break;
+    const dx = Math.abs(remX) <= 1 ? 0 : Math.round(remX / ratioX);
+    const dy = Math.abs(remY) <= 1 ? 0 : Math.round(remY / ratioY);
+    const before = shown;
+    await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 100, y: 100, deltaX: dx, deltaY: dy }, work);
+    shown = await until(async () => {
+      const now = await readPinchView();
+      return now.scale === 2 && (now.left !== before.left || now.top !== before.top) && now;
+    }, 5_000, "画面放大并挪动");
+    for (let i = 0; i < 6; i++) {
+      if (Math.abs(shown.left - 150) <= 1 && Math.abs(shown.top - 100) <= 1) break;
+      await sleep(50);
+      const next = await readPinchView();
+      if (next.left === shown.left && next.top === shown.top) break;
+      shown = next;
+    }
+    if (dx > 0 && shown.left > before.left) ratioX = (shown.left - before.left) / dx;
+    if (dy > 0 && shown.top > before.top) ratioY = (shown.top - before.top) / dy;
+  }
+  if (shown.scale !== 2 || Math.abs(shown.left - 150) > 1 || Math.abs(shown.top - 100) > 1) throw new Error(`画面放大并挪动未到位：${JSON.stringify(shown)}`);
   const beforeQ = count("/frame-next");
   from = toolTexts.length;
   await ask(ASK.q);
