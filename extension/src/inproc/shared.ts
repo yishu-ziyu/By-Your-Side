@@ -109,6 +109,32 @@ export function readCustomCatalog(value: unknown): CustomCatalog | null {
   return { baseUrl: value.baseUrl, models };
 }
 
+export function extractEffortLevels(value: Record<string, unknown>): string[] {
+  const fromArray = (raw: unknown): string[] | undefined => {
+    if (!Array.isArray(raw)) return undefined;
+    const items = raw.flatMap((entry: unknown): string[] => {
+      if (typeof entry === "string" && entry) return [entry];
+      if (isRecord(entry) && typeof entry.effort === "string" && entry.effort) return [entry.effort];
+      return [];
+    });
+    return items.length ? items : undefined;
+  };
+  const reasoningObj = isRecord(value.reasoning) ? value.reasoning : undefined;
+  const effortObj = isRecord(reasoningObj?.effort) ? reasoningObj.effort : undefined;
+  const thinkEfforts = isRecord(value.think_efforts) ? value.think_efforts : undefined;
+  const capabilities = isRecord(value.capabilities) ? value.capabilities : undefined;
+  const capReasoning = isRecord(capabilities?.reasoning) ? capabilities.reasoning : undefined;
+  const capEffort = isRecord(capabilities?.effort) ? capabilities.effort : undefined;
+  const listed = fromArray(value.reasoning_levels)
+    ?? fromArray(value.supported_reasoning_levels)
+    ?? fromArray(thinkEfforts?.valid_efforts)
+    ?? fromArray(effortObj?.valid)
+    ?? fromArray(reasoningObj?.supported_efforts)
+    ?? fromArray(capReasoning?.effort)
+    ?? ["minimal", "low", "medium", "high", "xhigh", "max"].filter((level) => isRecord(capEffort?.[level]) && capEffort[level].supported === true);
+  return listed.length && reasoningObj?.mandatory === false && !listed.includes("none") ? [...listed, "none"] : listed;
+}
+
 export function customCatalogListing(value: unknown): CustomCatalogModel | undefined {
   if (!isRecord(value) || typeof value.id !== "string" || !value.id) return undefined;
   const label = [value.magpie_label, value.display_name, value.name].find((text): text is string => typeof text === "string" && text.trim().length > 0)?.trim();
@@ -121,7 +147,7 @@ export function customCatalogListing(value: unknown): CustomCatalogModel | undef
   const images = inputs.includes("image") || archInputs.includes("image");
   const params = Array.isArray(value.supported_parameters) ? value.supported_parameters : [];
   const reasoning = value.reasoning === true || value.supports_reasoning === true || params.includes("reasoning");
-  const thinking = Array.isArray(value.reasoning_levels) ? value.reasoning_levels.filter((level: unknown): level is string => typeof level === "string") : [];
+  const thinking = extractEffortLevels(value);
   return {
     id: value.id,
     ...(label && label !== value.id ? { name: label } : {}),

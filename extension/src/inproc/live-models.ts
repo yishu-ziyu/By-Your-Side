@@ -1,8 +1,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { isObjectValue as isRecord } from "../../../shared/record.js";
-import { unlistedModel, withMeasuredCapability } from "../../../shared/model-capabilities.js";
+import { measuredContextWindow, unlistedModel, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { servedModelId } from "../../../shared/retired-models.js";
-import { customCatalogListing, type CustomCatalogModel } from "./shared.js";
+import { customCatalogListing, extractEffortLevels, type CustomCatalogModel } from "./shared.js";
 
 export interface LiveModel extends CustomCatalogModel { api?: Api; maxTokens?: number }
 
@@ -67,14 +67,6 @@ function hostLimit(row: Record<string, unknown>, field: string): number | undefi
   return sizes.length ? Math.min(...sizes) : undefined;
 }
 
-function thinkingLevels(row: Record<string, unknown>): string[] {
-  const listed = [row.reasoning_levels, at(row, "think_efforts", "valid_efforts"), at(row, "reasoning", "effort", "valid"), at(row, "reasoning", "supported_efforts"), at(row, "capabilities", "reasoning", "effort")].find(Array.isArray)
-    ?? LISTED_THINKING_LEVELS.filter((level) => at(row, "capabilities", "effort", level, "supported") === true);
-  const levels = listed.filter((level: unknown): level is string => typeof level === "string");
-
-  return levels.length && at(row, "reasoning", "mandatory") === false && !levels.includes("none") ? [...levels, "none"] : levels;
-}
-
 function readsImages(row: Record<string, unknown>): boolean {
   const inputs = [at(row, "modalities", "input"), at(row, "architecture", "input_modalities")].flatMap((kinds) => Array.isArray(kinds) ? kinds : []);
 
@@ -96,7 +88,7 @@ function liveModel(row: unknown): LiveModel | undefined {
     display_name: row.display_name ?? row.displayName ?? (row.id ? row.name : undefined),
     context_length: firstSize(row.context_length, row.context_window, row.max_context_length, row.max_input_tokens, row.inputTokenLimit, at(row, "limit", "context"), hostLimit(row, "context_length")),
     modalities: { input: readsImages(row) ? ["image"] : [] },
-    reasoning_levels: thinkingLevels(row),
+    reasoning_levels: extractEffortLevels(row),
   });
   const api = LISTED_APIS.get(row.recommended_api);
   const maxTokens = firstSize(row.max_completion_tokens, row.max_tokens, row.outputTokenLimit, at(row, "top_provider", "max_completion_tokens"), at(row, "limit", "output"), hostLimit(row, "max_completion_tokens"));
@@ -166,11 +158,11 @@ const UNSTATED_CONTEXT = 128_000;
 
 function describe(listing: LiveModel, bundled: readonly Model<Api>[]): Model<Api> | undefined {
   const sibling = nearestSibling(listing, bundled);
-  const base = sibling && unlistedModel(sibling.provider, listing.id, [sibling]);
+  const base = sibling && unlistedModel(sibling.provider, listing.id, [sibling, ...bundled.filter((model) => model.api === sibling.api && model !== sibling)]);
 
   if (!base) return undefined;
   // WHY: older members of a family often hold far less than the newest one; guessing high makes long conversations fail.
-  const contextWindow = listing.contextWindow ?? Math.min(base.contextWindow, UNSTATED_CONTEXT);
+  const contextWindow = listing.contextWindow ?? measuredContextWindow(base.provider, listing.id) ?? Math.min(base.contextWindow, UNSTATED_CONTEXT);
   // WHY: a level the provider did not list may be refused, so thinking is offered only when the list names its levels.
   const thinking = listing.thinking?.some((level) => LISTED_THINKING_LEVELS.includes(level)) ? listing.thinking : undefined;
 

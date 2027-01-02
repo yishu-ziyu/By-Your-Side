@@ -130,3 +130,33 @@ test("each provider family is asked at its own address with its own header", () 
     { name: "models/aqa", supportedGenerationMethods: ["generateAnswer"] },
   ] }, []), [{ id: "gemini-99-flash", name: "Gemini 99 Flash", contextWindow: 1_000 }]);
 });
+
+test("MiniMax DeepSeek-Flash from an id-only Anthropic list keeps measured adaptive thinking levels and vision", async () => {
+  const { customCatalogListing } = await import("./shared.js");
+  for (const provider of ["minimax-cn", "minimax"] as const) {
+    const bundled = bundledModels(provider);
+    const live = newLiveModels({ data: [{ id: "DeepSeek-Flash", type: "model" }, { id: "MiniMax-M2.5", type: "model" }] }, bundled);
+    const merged = withLiveModels(bundled, afterReload(live));
+    const deepseek = merged.find((item) => item.id === "DeepSeek-Flash")!;
+    assert.ok(deepseek, `${provider}/DeepSeek-Flash should be present`);
+    assert.deepEqual(thinkingProfile(deepseek), {
+      levels: ["low", "medium", "high", "xhigh", "max"],
+      canDisable: false,
+      image: true,
+      start: undefined,
+    });
+    assert.equal(deepseek.contextWindow, 400_000);
+    assert.equal((deepseek.compat as { forceAdaptiveThinking?: boolean } | undefined)?.forceAdaptiveThinking, true);
+
+    const legacy = merged.find((item) => item.id === "MiniMax-M2.5")!;
+    assert.equal(legacy.reasoning, false);
+    assert.deepEqual(thinkingProfile(legacy).levels, ["off"]);
+  }
+
+  const viaSupportedObjects = customCatalogListing({
+    id: "gateway/deepseek-r",
+    reasoning: true,
+    supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }, { effort: "max" }],
+  });
+  assert.deepEqual(viaSupportedObjects?.thinking, ["low", "high", "max"]);
+});

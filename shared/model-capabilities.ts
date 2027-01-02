@@ -15,6 +15,7 @@ function supportedThinkingLevels<TApi extends Api>(model: Model<TApi>): ModelThi
 
 interface MeasuredCapability {
   reasoning?: boolean;
+  forceAdaptiveThinking?: true;
   thinkingLevelMap?: ThinkingLevelMap;
   input?: ("text" | "image")[];
   systemRole?: true;
@@ -35,9 +36,16 @@ const MEASURED = new Map<string, MeasuredCapability>([
     },
   ]),
   ["minimax-cn/MiniMax-M3.1-Flash-Preview", {
-    template: "MiniMax-M3", reasoning: true, input: ["text", "image"], hedgeMs: 12_000,
+    template: "MiniMax-M3", reasoning: true, forceAdaptiveThinking: true, input: ["text", "image"], hedgeMs: 12_000,
     thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" },
   }],
+  ...(["minimax-cn", "minimax"] as const).map((provider): [string, MeasuredCapability] => [
+    `${provider}/DeepSeek-Flash`,
+    {
+      template: "MiniMax-M4", reasoning: true, forceAdaptiveThinking: true, input: ["text", "image"],
+      contextWindow: 400_000, thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" },
+    },
+  ]),
   ["opencode-go/mimo-v2.6-flash", { reasoning: true, input: ["text"], thinkingLevelMap: { minimal: null } }],
   ["commandcode/xiaomi/mimo-v2.6-flash", { reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: null }, start: "low" }],
   ["stepfun/step-3.7-flash", { reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null }, systemRole: true }],
@@ -54,6 +62,10 @@ export function measuredModelIds(provider: string): string[] {
   return [...MEASURED.keys()].flatMap((id) => id.startsWith(prefix) ? [id.slice(prefix.length)] : []);
 }
 
+export function measuredContextWindow(provider: string, id: string): number | undefined {
+  return MEASURED.get(`${provider}/${id}`)?.contextWindow;
+}
+
 export function withMeasuredCapability<TApi extends Api>(model: Model<TApi>): Model<TApi> {
   if ("codexCatalogCapability" in model && model.codexCatalogCapability === true) return model;
   const measured = MEASURED.get(key(model));
@@ -61,7 +73,7 @@ export function withMeasuredCapability<TApi extends Api>(model: Model<TApi>): Mo
   if (measured?.reasoning === undefined || !measured.input) return model;
   const resolved: Model<TApi> = { ...model, reasoning: measured.reasoning, thinkingLevelMap: measured.thinkingLevelMap, input: measured.input };
 
-  if (model.provider === "minimax-cn" && model.id === "MiniMax-M3.1-Flash-Preview" && model.api === "anthropic-messages") {
+  if (measured.forceAdaptiveThinking && model.api === "anthropic-messages") {
     resolved.compat = { ...model.compat, forceAdaptiveThinking: true } as Model<TApi>["compat"];
   }
 

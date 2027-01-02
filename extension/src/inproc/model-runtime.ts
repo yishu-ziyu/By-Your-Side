@@ -893,7 +893,16 @@ function createCoreModelPort(
   };
 
   const port = (observer: ModelPortObserver): ModelPort => ({
-    getModel: (provider, id) => selectedModel(provider, id) ?? runtime.models.getModel(provider, id),
+    getModel: (provider, id) => {
+      const selected = selectedModel(provider, id);
+      if (selected) return selected;
+      const known = runtime.models.getModel(provider, id);
+      if (known) return withMeasuredCapability(known);
+      const served = servedModelId(provider, id);
+      return measuredModelIds(provider).includes(served)
+        ? unlistedModel(provider, served, runtime.models.getModels(provider))
+        : undefined;
+    },
     fastModel: () => {
       syncAuxiliaryConfigs();
       const fast = resolveOptional(fastConfig());
