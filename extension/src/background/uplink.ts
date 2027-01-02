@@ -11,7 +11,7 @@ import {
 } from "../inproc/shared.js";
 import { isObjectValue as isRecord } from "../../../shared/record.js";
 import { CORE_SETTING_KEYS } from "../shared/core-settings.js";
-import { CONNECTION_PREFIX, credentialContents, credentialFingerprint, modelConfig, readConnections, withModelSettings } from "../shared/connections.js";
+import { CONNECTION_PREFIX, credentialContents, credentialFingerprint, modelConfig, readConnections, saveModelRole, withModelSettings } from "../shared/connections.js";
 import { ensureInprocDocument } from "./inproc-document.js";
 
 // WHY: unless the previous host explicitly quiesced, reconnect on worker restart to recover work.
@@ -557,6 +557,11 @@ export class Uplink {
       }
       if (isKeepalive(raw)) {
         if (raw.idle === true) this.sleepIfIdle(port);
+        return;
+      }
+      if (isRecord(raw) && raw.type === "inproc_main_model") {
+        const next = modelConfig(raw.config);
+        if (next) void saveModelRole(INPROC_CONFIG_KEY, next).catch(() => {});
         return;
       }
       this.touch();

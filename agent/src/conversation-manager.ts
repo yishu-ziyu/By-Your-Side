@@ -600,6 +600,9 @@ export class ConversationManager {
   private readonly pending = new Map<string, Promise<ConversationEntry>>();
   private readonly requests = new Map<string, Promise<ConversationEntry> | string | null>();
   private readonly creationRequestIds = new Map<string, string>();
+  private readonly blankModels = new Map<string, string>();
+  private preferredNewModel: string | undefined;
+  private pendingUserModel: string | undefined;
   private readonly progress = new Map<string, TaskProgress>();
   private readonly voiceConfirmations=new Map<string,VoiceProposal>();
   private readonly controlVersions=new Map<string,number>();
@@ -2778,11 +2781,24 @@ return receipt;
     if (snapshot && kind === "error" && snapshot.continuation) void this.observers.get(id)?.settled("unavailable").catch(error => console.error("[continuation] failure checkpoint unavailable", error));
   }
 
+  private noteCommittedUserModel(sourceId: string, message: ServerMessage): void {
+    if (message.type !== "model_info" || !message.model || this.pendingUserModel !== message.model) return;
+    const committed = message.model;
+    this.pendingUserModel = undefined;
+    this.preferredNewModel = committed;
+    this.setUnopenedModel(committed);
+    for (const [otherId, other] of this.entries) {
+      if (otherId !== sourceId && other.summary.model !== committed && !other.runtime.session.isStreaming()) {
+        other.runtime.handleMessage({ type: "set_model", conversationId: otherId, model: committed });
+      }
+    }
+  }
+
   private isInvalidCreation(generation: number): boolean {
     return generation !== this.clearGeneration || this.lifecycle === "disposed";
   }
 
-  private create(id: string, title: string, restored?: ConversationSummary, initialUntitled?: boolean): Promise<ConversationEntry> {
+  private create(id: string, title: string, restored?: ConversationSummary, initialUntitled?: boolean, initialModel?: string): Promise<ConversationEntry> {
     const existing = this.entries.get(id);
 
     if (existing) return Promise.resolve(existing);
@@ -2799,6 +2815,7 @@ return receipt;
       state: "idle",
       mode: "act",
       ...restored,
+      ...(!restored && initialModel ? { model: initialModel } : {}),
       ...(!restored && initialUntitled !== undefined ? { isUntitled: initialUntitled } : {}),
       runId: null,
     };
@@ -2867,6 +2884,7 @@ return receipt;
       }
 
       if (noteSummary(summary, message)) this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
+      this.noteCommittedUserModel(id, message);
 
       if (message.type === "status" || message.type === "model_info") this.saveCatalog();
     };
@@ -3045,8 +3063,7 @@ return receipt;
     if (await this.handleGlobalStoreMessage(id, message)) return;
     if (!this.entries.has(id) && !this.unopened.has(id) && isEntryFreeMessage(message)) {
       // WHY: 侧栏停在还没建的新会话上时，记忆、过往任务、模型设置这类不依赖会话的请求也会带着那个编号来，不能报"会话不存在"
-      // WHY: 换模型是全局的，借任意一个开着的会话的运行时去处理；一个都没开才新建 default
-      if (message.type === "set_model") (this.entries.values().next().value ?? await this.ensureDefault()).runtime.handleMessage(message);
+      if (message.type === "set_model") await this.handleBlankSetModel(id, message);
       else await this.handleTaskServiceMessage(id, message);
       return;
     }
@@ -3175,8 +3192,10 @@ return receipt;
       if (!request) {
         const id = randomUUID();
         const explicitTitle = message.title?.trim();
+        const chosenModel = this.blankModels.get(message.requestId) ?? this.preferredNewModel;
+        this.blankModels.delete(message.requestId);
         request = this.withEntryOp(id, async () => {
-          const entry = await this.create(id, explicitTitle || "新会话", undefined, !explicitTitle);
+          const entry = await this.create(id, explicitTitle || "新会话", undefined, !explicitTitle, chosenModel);
           if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
 
           entry.creationRequestId = message.requestId;
@@ -4029,6 +4048,8 @@ return;
       return;
     }
 
+    if (message.type === "set_model") this.pendingUserModel = message.model;
+
     try{entry.runtime.handleMessage(message);}catch(error){this.pendingStarts.delete(id);throw error;}
 
     if (message.type === 'abort') await this.persistAbortedConversation(id, entry);
@@ -4246,8 +4267,43 @@ return;
     runtime.dispose();
   }
 
+  private async handleBlankSetModel(id: string, message: Extract<ClientMessage, { type: "set_model" }>): Promise<void> {
+    const host = this.entries.get(DEFAULT_CONVERSATION_ID) ?? this.entries.values().next().value ?? await this.ensureDefault();
+    const session = host.runtime.session as Runtime["session"] & {
+      resolveModelSelection?: (modelId: string) => Promise<{
+        model: string;
+        models: Awaited<ReturnType<Runtime["session"]["availableModels"]>>;
+        thinking: NonNullable<ReturnType<Runtime["session"]["thinkingInfo"]>>;
+      }>;
+    };
+    if (typeof session.resolveModelSelection !== "function") {
+      host.runtime.handleMessage(message);
+      return;
+    }
+    try {
+      // WHY: 空白新会话还没有自身会话条目；必须把 model_info 与 thinking_level 带回该空白页编号，侧栏芯片才会立刻更新，并在首次发送建会话时沿用所选模型。
+      const resolved = await session.resolveModelSelection(message.model);
+      this.blankModels.set(id, resolved.model);
+      this.preferredNewModel = resolved.model;
+      this.setUnopenedModel(resolved.model);
+      for (const entry of this.entries.values()) {
+        if (!entry.runtime.session.isStreaming()) {
+          entry.runtime.handleMessage({ type: "set_model", conversationId: entry.summary.id, model: resolved.model });
+        }
+      }
+      this.emit({ type: "agent_event", conversationId: id, event: { kind: "thinking_level", ...resolved.thinking } });
+      this.emit({ type: "model_info", conversationId: id, model: resolved.model, models: resolved.models });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.emit({ type: "agent_event", conversationId: id, event: { kind: "error", message: `切换模型失败：${detail}` } });
+    }
+  }
+
   async clearAll(): Promise<ConversationSummary[]> {
     this.clearGeneration += 1;
+    this.blankModels.clear();
+    this.preferredNewModel = undefined;
+    this.pendingUserModel = undefined;
     this.pendingTextFollowUps.invalidateAll();
     const inFlight = [...this.pending.values()];
     const inFlightEvictions = [...this.evicting.values()];
@@ -4312,7 +4368,7 @@ return;
     return list;
   }
 
-  dispose(): void { this.lifecycle="disposed";this.entryLru.clear();this.taskViewQueued.clear();this.reading.clear();this.pagePoint.clear();this.voiceTurns.clear();this.pendingTextFollowUps.invalidateAll();this.drainingFollowUps.clear();this.controls.disconnect();
+  dispose(): void { this.lifecycle="disposed";this.blankModels.clear();this.preferredNewModel=undefined;this.pendingUserModel=undefined;this.entryLru.clear();this.taskViewQueued.clear();this.reading.clear();this.pagePoint.clear();this.voiceTurns.clear();this.pendingTextFollowUps.invalidateAll();this.drainingFollowUps.clear();this.controls.disconnect();
     for (const observer of this.observers.values()) observer.dispose();
 
 for (const { runtime } of this.entries.values()) runtime.dispose(); }
