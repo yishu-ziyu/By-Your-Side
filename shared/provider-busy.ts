@@ -6,10 +6,12 @@ export { isPermanentModelError, permanentModelErrorKind, type PermanentModelErro
 
 type Completion = { stopReason: string; errorMessage?: string };
 
+const TRANSIENT_UPSTREAM_RE = /\bupstream_error\b|upstream model service failed|failed to fetch|runaway tool call/i;
+
 export function isTransientModelError(message: AssistantMessage): boolean {
   if (isQuotaError(message.errorMessage) || isPermanentModelError(message.errorMessage)) return false;
 
-  return isRetryableAssistantError(message) || (message.stopReason === "error" && (isProviderBusyError(message.errorMessage) || /failed to fetch|runaway tool call/i.test(message.errorMessage ?? "")));
+  return isRetryableAssistantError(message) || (message.stopReason === "error" && (isProviderBusyError(message.errorMessage) || TRANSIENT_UPSTREAM_RE.test(message.errorMessage ?? "")));
 }
 
 export async function retryWhenBusy<T extends Completion>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {

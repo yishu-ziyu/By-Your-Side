@@ -106,7 +106,7 @@ export class DurableAgentLoop implements AgentLoop {
   private markRunEnd: (() => void) | undefined;
   private runEnd: Promise<void> = Promise.resolve();
   private runInput: string | undefined;
-  private toolRepairUsed = false;
+  private toolRepairsUsed = 0;
   private readonly contextFit = new ContextFit();
   private runStart = 0;
   private cutText: (() => boolean) | null = null;
@@ -331,8 +331,9 @@ export class DurableAgentLoop implements AgentLoop {
     const out = createAssistantMessageEventStream();
     void (async () => {
       let view = first;
-      // WHY: 只有纠正时要求正式调用。之后仍隔离历史脚本，但必须允许模型根据实际观察直接回答。
-      let mode: ToolMode = this.toolRepairUsed && model.api === "openai-completions" ? "evidence" : "auto";
+      // WHY: 已修复的轮次只把合规的原生调用写入会话，后续新轮次保持普通模式以保留原生工具历史与前缀缓存；单轮最多重答一次，整趟任务有总上限防死循环。
+      let mode: ToolMode = "auto";
+      let repairedThisTurn = false;
       attempts: for (let overflows = 0; ; overflows += 1) {
         let bufferedStarts: AssistantMessageEvent[] | null = [];
         let retry: Message[] | null = null;
@@ -343,14 +344,15 @@ export class DurableAgentLoop implements AgentLoop {
           const event = acceptTurn(raw, mode === "repair");
           if (!event) continue;
           if (typeof event === "string") {
-            const canRepair = !this.toolRepairUsed && !this.runAborted && !signal?.aborted && this.steerPhase === "idle"
+            const canRepair = !repairedThisTurn && this.toolRepairsUsed < 3 && !this.runAborted && !signal?.aborted && this.steerPhase === "idle"
               && getCurrentTools(view).length > 0;
             this.options.onToolTurnFault?.({ reason: event, retry: canRepair });
             if (!canRepair) {
               out.push(rejectedTurn(raw.type === "done" ? raw.message : this.blankAssistant()));
               break;
             }
-            this.toolRepairUsed = true;
+            repairedThisTurn = true;
+            this.toolRepairsUsed += 1;
             mode = "repair";
             continue attempts;
           }
@@ -761,7 +763,7 @@ export class DurableAgentLoop implements AgentLoop {
     if (stopped()) throw new RunNotStarted();
     if (text !== CONTINUE_TEXT) {
       this.runInput = text;
-      if (!this.options.inRunContinuation?.()) this.toolRepairUsed = false;
+      if (!this.options.inRunContinuation?.()) this.toolRepairsUsed = 0;
     }
     const content = images?.length ? [{ type: "text" as const, text }, ...images] : text;
     this.prompts += 1;

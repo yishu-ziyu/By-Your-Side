@@ -68,7 +68,7 @@ test("工具记录被当成正文返回时，由原模型重新发出正式调�
   assert.deepEqual(r.executed, ["real"]);
   assert.equal(r.requests.length, 3);
   assert.equal(r.requests[1]!.choice, "required");
-  assert.equal(r.requests[2]!.choice, "auto");
+  assert.equal(r.requests[2]!.choice, undefined);
   assert.doesNotMatch(r.events + r.messages + JSON.stringify(r.requests), /\[Ca|do-not-run/);
   assert.match(r.messages, /查到 42/);
 });
@@ -92,10 +92,15 @@ test("工具已给出正式调用时只执行它，混在正文里的伪调用�
   assert.ok(r.requests.every(v => !v.choice));
 });
 
-test("同一任务多次发生错误也只有一次额外请求，不重新执行之前的工具", async () => {
-  const r = await exercise([{ text: malformed }, { native: "once" }, { text: malformed }, { native: "twice" }]);
-  assert.deepEqual(r.executed, ["once"]);
-  assert.equal(r.requests.length, 3);
+test("同一任务偶发多次跑偏按轮恢复，超过单任务总上限后停下不死循环", async () => {
+  const r = await exercise([
+    { text: malformed }, { native: "once" },
+    { text: malformed }, { native: "twice" },
+    { text: malformed }, { native: "thrice" },
+    { text: malformed }, { native: "fourth" },
+  ]);
+  assert.deepEqual(r.executed, ["once", "twice", "thrice"]);
+  assert.equal(r.requests.length, 7);
   assert.equal(r.last.stopReason, "error");
 });
 
@@ -149,9 +154,9 @@ test("其他工具和供应商的控制标记也不能变成终稿或跨块露�
   assert.equal(r.requests.length, 2);
 });
 
-test("恢复后持续隔离历史调用，允许根据真实结果直接回答，下一次用户提问恢复普通模式", async () => {
+test("恢复后后续轮次回归普通模式保留前缀缓存，并允许根据真实结果直接回答", async () => {
   const r = await exercise([{ text: malformed }, { native: "page" }, { native: "list" }, { finding: "查到 42" }, { text: "正常回答" }], undefined, true);
-  assert.deepEqual(r.requests.map(v => v.choice), [undefined, "required", "auto", "auto", undefined]);
+  assert.deepEqual(r.requests.map(v => v.choice), [undefined, "required", undefined, undefined, undefined]);
   assert.deepEqual(r.executed, ["page", "list", "查到 42"]);
   assert.doesNotMatch(r.messages + r.events, /do-not-run/);
 });

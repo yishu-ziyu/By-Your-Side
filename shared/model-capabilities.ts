@@ -127,11 +127,20 @@ export function unlistedModel(provider: string, id: string, siblings: readonly M
   });
 }
 
+function isOpenDesignRoute(model: Pick<Model<Api>, "provider" | "id">): boolean {
+  return model.provider === "opendesign" || (model.provider === "custom" && /^opendesign\//i.test(model.id));
+}
+
 export function firstEventTimeout(model: Pick<Model<Api>, "provider" | "id">): number | undefined {
-  return model.provider === "openai-codex" ? 30_000 : undefined;
+  if (model.provider === "openai-codex") return 30_000;
+  // WHY: OpenDesign Router queues upstream prefill (especially on -eco batch tiers), often taking 15-25s before the first SSE chunk.
+  if (isOpenDesignRoute(model)) return /(?:^|[-/])eco(?:$|[-/])/i.test(model.id) ? 45_000 : 30_000;
+  return undefined;
 }
 
 export function hedgeAfter(model: Pick<Model<Api>, "provider" | "id">): number | undefined {
+  // WHY: OpenDesign Router already manages upstream failover; firing an 8s duplicate request wastes workspace concurrency slots and doubles large image uploads.
+  if (isOpenDesignRoute(model)) return 0;
   // WHY: a provider that takes one request at a time would queue the spare request behind the slow one.
   return MEASURED.get(key(model))?.hedgeMs ?? (providerConcurrency(model.provider) === 1 ? 0 : undefined);
 }

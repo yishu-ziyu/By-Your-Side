@@ -219,6 +219,7 @@ export interface ModelRuntime {
   applyCodexCatalog(value: unknown): Promise<void>;
   applyCustomCatalog(value: unknown): void;
   applyOpenDesignCatalog(value: unknown): void;
+  isCatalogListed?(providerId: string, modelId: string): boolean;
   applyAntigravityCatalog(value: unknown): void;
   // WHY: undefined means this provider's list is read another way, which is not a failure.
   fetchLiveModels(providerId: string, signal: AbortSignal): Promise<LiveModel[] | undefined>;
@@ -255,7 +256,9 @@ function openAICompatible(id: string, name: string, baseUrl: string, listings: r
     const qwenTemplate = id === CUSTOM_PROVIDER_ID && !Array.isArray(thinking) && isCustomQwenThinkingModel(modelId);
     const reasoning = qwenTemplate || catalogReasoning === true || hasListedLevels;
     const thinkingLevelMap = hasListedLevels ? listedThinkingMap(thinking!) : fixedThinking ? FIXED_THINKING_LEVELS : qwenTemplate ? QWEN_CHAT_TEMPLATE_LEVELS : undefined;
-    const compat = qwenTemplate ? { thinkingFormat: "qwen-chat-template" as const } : fixedThinking ? { supportsReasoningEffort: false } : undefined;
+    // WHY: OpenDesign official Chat Completions contract uses max_tokens and does not accept OpenAI's proprietary store flag.
+    const baseCompat = id === OPENDESIGN_PROVIDER_ID ? { supportsStore: false, maxTokensField: "max_tokens" as const } : undefined;
+    const compat = qwenTemplate ? { ...baseCompat, thinkingFormat: "qwen-chat-template" as const } : fixedThinking ? { ...baseCompat, supportsReasoningEffort: false } : baseCompat;
     const base = withMeasuredCapability({
       id: modelId, name: catalogName || modelId, api: "openai-completions", provider: id, baseUrl,
       reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}), ...(compat ? { compat } : {}),
@@ -349,6 +352,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   let codexBuiltins: readonly Model<Api>[] = [];
   let codexOnline = false;
   let customCatalog: CustomCatalog | null = null;
+  let listedOpenDesignIds = new Set(OPENDESIGN_MODELS.map((m) => m.id));
   let codexCandidates = new Map<string, Model<Api>>();
   let codexCatalogGeneration = 0;
   let latestCodexRaw: unknown;
@@ -533,7 +537,12 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   function applyOpenDesignCatalog(value: unknown): void {
     const next = readCustomCatalog(value);
     const listings = resolveOpenDesignListings(next, OPENDESIGN_MODELS);
+    listedOpenDesignIds = new Set(listings.map((m) => m.id));
     models.setProvider(openAICompatible(OPENDESIGN_PROVIDER_ID, "OpenDesign", OPENDESIGN_BASE_URL, listings).provider);
+  }
+
+  function isCatalogListed(providerId: string, modelId: string): boolean {
+    return providerId === OPENDESIGN_PROVIDER_ID && listedOpenDesignIds.has(modelId);
   }
 
   async function applyCodexCatalog(value: unknown): Promise<void> {
@@ -572,7 +581,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   }
 
   const runtime: ModelRuntime = {
-    sessionId, credentials, models, ensureProvider, ensureProviders, resolveModel, headersFor, providerChoices, loadProviderModels, applyCodexCatalog, applyCustomCatalog, applyOpenDesignCatalog, fetchLiveModels, applyLiveModels,
+    sessionId, credentials, models, ensureProvider, ensureProviders, resolveModel, headersFor, providerChoices, loadProviderModels, applyCodexCatalog, applyCustomCatalog, applyOpenDesignCatalog, isCatalogListed, fetchLiveModels, applyLiveModels,
     applyAntigravityCatalog: value => models.setProvider(antigravityProvider(value)),
     createCoreModels: (selectedConfig, fastConfig, backupConfig) => createCoreModelPort(runtime, selectedConfig, fastConfig, backupConfig),
   };
@@ -746,11 +755,14 @@ function createCoreModelPort(
     return sameModelIdentity(model, fast) && !sameModelIdentity(model, main);
   };
 
+  const isTransientOpenDesignMissing = (model: Model<Api>, kind: PermanentModelErrorKind | null): boolean =>
+    kind === "missing" && runtime.isCatalogListed?.(model.provider, model.id) === true;
+
   const recordPermanentError = (model: Model<Api>, error: unknown): PermanentModelErrorKind | null => {
     syncAuxiliaryConfigs();
     const message = error instanceof Error ? error.message : String(error);
     const permanent = permanentModelErrorKind(message);
-    if (!permanent) return null;
+    if (!permanent || isTransientOpenDesignMissing(model, permanent)) return null;
     const key = breakerKey(model);
     tripped.set(key, permanent);
     if (isAuxiliaryFast(model)) {
@@ -764,7 +776,7 @@ function createCoreModelPort(
     const key = breakerKey(model);
     if (reply.stopReason === "error") {
       const permanent = permanentModelErrorKind(reply.errorMessage);
-      if (!permanent) return;
+      if (!permanent || isTransientOpenDesignMissing(model, permanent)) return;
       tripped.set(key, permanent);
       if (isAuxiliaryFast(model)) {
         publishFastAlert({ signature: syncHash(key), provider: model.provider, modelId: model.id, kind: permanent });
@@ -777,6 +789,22 @@ function createCoreModelPort(
     }
   };
 
+  const isOpenDesignModel = (model: Model<Api>): boolean =>
+    model.provider === OPENDESIGN_PROVIDER_ID || (model.provider === CUSTOM_PROVIDER_ID && /^opendesign\//i.test(model.id));
+
+  // WHY: Kimi K3 and DeepSeek reasoning backends require reasoning_content on every replayed assistant message, including turns originally produced by another model before a switch or fallback.
+  const withOpenDesignReasoningReplay = (payload: unknown, model: Model<Api>): unknown => {
+    if (!model.reasoning || !isOpenDesignModel(model) || !/(?:^|\/)(?:kimi-k3|deepseek-)/i.test(model.id)) return payload;
+    if (!isRecord(payload) || !Array.isArray(payload.messages)) return payload;
+    let changed = false;
+    const messages = payload.messages.map((item: unknown) => {
+      if (!isRecord(item) || item.role !== "assistant" || item.reasoning_content !== undefined || item.reasoning_details !== undefined) return item;
+      changed = true;
+      return { ...item, reasoning_content: typeof item.reasoning === "string" ? item.reasoning : "" };
+    });
+    return changed ? { ...payload, messages } : payload;
+  };
+
   const withHeaders = (model: Model<Api>, options: Parameters<ModelPort["streamSimple"]>[2]) => {
     const headers = runtime.headersFor(model);
     const merged = {
@@ -786,8 +814,8 @@ function createCoreModelPort(
 
     return { ...merged, ...(model.api === "openai-codex-responses" ? { transport: "sse" as const } : {}),
       onPayload: async (payload: unknown, selected: Model<Api>) => {
-        const prepared = await merged.onPayload?.(payload, selected) ?? payload;
-        return model.api === "openai-codex-responses" || model.provider === "minimax-cn" || model.provider === "minimax"
+        const prepared = withOpenDesignReasoningReplay(await merged.onPayload?.(payload, selected) ?? payload, model);
+        return model.api === "openai-codex-responses" || model.provider === "minimax-cn" || model.provider === "minimax" || isOpenDesignModel(model)
           ? compactModelImages(prepared) : prepared;
       },
     };
@@ -920,6 +948,7 @@ function createCoreModelPort(
       const main = resolveOptional(selectedConfig());
       return !sameModelIdentity(backup, main) && isTripped(backup) ? undefined : backup;
     },
+    isCatalogListed: (provider, id) => runtime.isCatalogListed?.(provider, id) === true,
     providerName: provider => FEATURED_PROVIDERS.find(p => p.id === provider)?.label ?? runtime.models.getProviders().find(p => p.id === provider)?.name ?? unpackProviderCatalog().get(provider)?.name,
     async getAvailable(provider, options) {
       if (provider) await runtime.ensureProvider(provider);
@@ -969,7 +998,8 @@ function createCoreModelPort(
       }
 
       const backup = resolveOptional(backupConfig());
-      if (!backup || sameModelIdentity(backup, model) || isTripped(backup) || !isTransientModelError(reply)) return reply;
+      const switchable = isTransientModelError(reply) || isTransientOpenDesignMissing(model, permanentModelErrorKind(reply.errorMessage));
+      if (!backup || sameModelIdentity(backup, model) || isTripped(backup) || !switchable) return reply;
 
       return callFallback(backup, model, context, options, observer);
     },
