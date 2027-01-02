@@ -104,7 +104,17 @@ function cardFastForward(text: string, spans: readonly CardSpan[], at: number): 
 }
 
 function parseCodeFence(raw: string): { lang: string; code: string } | null {
-  const trimmed = raw.trim();
+  const trimmedEnd = raw.trimEnd();
+  let openStart = 0;
+
+  while (openStart < trimmedEnd.length) {
+    let s = openStart;
+
+    while (s < trimmedEnd.length && (trimmedEnd.charCodeAt(s) === 32 || trimmedEnd.charCodeAt(s) === 9 || trimmedEnd.charCodeAt(s) === 13)) s += 1;
+    if (s < trimmedEnd.length && trimmedEnd.charCodeAt(s) === 10) { openStart = s + 1; continue; }
+    break;
+  }
+  const trimmed = openStart > 0 ? trimmedEnd.slice(openStart) : trimmedEnd;
   let p = 0;
 
   while (p < trimmed.length && trimmed.charCodeAt(p) === 32) p += 1;

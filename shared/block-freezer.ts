@@ -45,6 +45,12 @@ function hasNonWhitespace(source: string, start: number, end: number): boolean {
   return firstNonWs(source, start, end) < end;
 }
 
+function isAsciiSpaces(source: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) if (source.charCodeAt(i) !== 32) return false;
+
+  return true;
+}
+
 function classifyBlockAt(raw: string, leadOffset: number): StreamBlockKind {
   const ch = raw.charCodeAt(leadOffset);
 
@@ -52,8 +58,12 @@ function classifyBlockAt(raw: string, leadOffset: number): StreamBlockKind {
     CARD_HEAD_Y.lastIndex = leadOffset;
     if (CARD_HEAD_Y.test(raw)) return "card";
   } else if (ch === 96 || ch === 126) {
-    FENCE_HEAD_Y.lastIndex = leadOffset;
-    if (FENCE_HEAD_Y.test(raw)) return "code";
+    const lineStart = leadOffset === 0 ? 0 : raw.lastIndexOf("\n", leadOffset - 1) + 1;
+    // WHY: CommonMark 围栏代码块在首行最多允许 3 个前导空格；4 空格或 Tab 缩进属于缩进代码块，字面反引号必须走普通 Markdown 渲染以保留原样。
+    if (leadOffset - lineStart <= 3 && isAsciiSpaces(raw, lineStart, leadOffset)) {
+      FENCE_HEAD_Y.lastIndex = leadOffset;
+      if (FENCE_HEAD_Y.test(raw)) return "code";
+    }
   } else if (ch === 124) {
     TABLE_HEAD_Y.lastIndex = leadOffset;
     if (TABLE_HEAD_Y.test(raw)) return "table";

@@ -5,10 +5,11 @@ import { bareSketchesEnd } from "./answer-sketch.js";
 import { IncrementalBlockFreezer, type BlockSplitResult, type StreamBlock, type StreamBlockKind } from "./block-freezer.js";
 
 function refClassify(raw: string): StreamBlockKind {
-  const trimmed = raw.trimStart();
+  const afterBlankLines = raw.replace(/^(?:[ \t\r]*\n)+/, "");
+  const trimmed = afterBlankLines.trimStart();
 
   if (/^<(?:card|app|ui|sketch)[\s>]|^<diagram>/.test(trimmed)) return "card";
-  if (/^ {0,3}(?:```|~~~)/.test(trimmed)) return "code";
+  if (/^ {0,3}(?:```|~~~)/.test(afterBlankLines)) return "code";
   if (/^\|.+\|\s*\n\s*\|[\s:|-]+\|/.test(trimmed)) return "table";
 
   return "markdown";
@@ -305,4 +306,14 @@ test("400 行开放代码块 + 80 行开放长表格 + 大型卡片流式 800 �
   }
 
   assert.ok(elapsedMs < 200, `800 frames took ${elapsedMs.toFixed(2)}ms`);
+});
+
+test("4 空格或 Tab 缩进代码块内的字面反引号保持为 markdown，前导空行后的 0-3 空格围栏仍识别为 code", () => {
+  const indentedSpaces = "    ```markdown\n    sample text\n    ```";
+  const indentedTab = "\t~~~yaml\n\ta: 1\n\t~~~";
+  const validIndentedFence = "\n\n   ```ts\n   const x = 1;\n   ```";
+
+  assert.equal(new IncrementalBlockFreezer().update(indentedSpaces, true).blocks[0]?.kind, "markdown");
+  assert.equal(new IncrementalBlockFreezer().update(indentedTab, true).blocks[0]?.kind, "markdown");
+  assert.equal(new IncrementalBlockFreezer().update(validIndentedFence, true).blocks[0]?.kind, "code");
 });
