@@ -1,6 +1,6 @@
 import type { Api, Model, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import { isObjectValue as isRecord } from "../../../shared/record.js";
-import { isCustomQwenThinkingModel, measuredModelIds, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, withMeasuredCapability } from "../../../shared/model-capabilities.js";
+import { FIXED_THINKING_LEVELS, isCustomQwenThinkingModel, measuredModelIds, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { servedModelId } from "../../../shared/retired-models.js";
 import { readAntigravityCatalog } from "./antigravity-client.js";
 import { readCodexCatalog, type CodexCatalog } from "../inproc/codex-catalog.js";
@@ -215,13 +215,16 @@ function readStoredLiveEntries(value: unknown): CustomCatalogModel[] {
 }
 
 function compatCapabilityModel(providerId: string, listing: CustomCatalogModel): Model<Api> {
-  const qwenTemplate = providerId === CUSTOM_PROVIDER_ID && !listing.thinking?.length && isCustomQwenThinkingModel(listing.id);
-  const reasoning = qwenTemplate || listing.reasoning === true || !!listing.thinking?.some((level) => CATALOG_THINKING_LEVELS.includes(level));
-  const thinkingLevelMap = listing.thinking?.length ? thinkingMapFromListed(listing.thinking) : qwenTemplate ? QWEN_CHAT_TEMPLATE_LEVELS : undefined;
+  const hasListedLevels = Boolean(listing.thinking?.some((level) => CATALOG_THINKING_LEVELS.includes(level)));
+  const fixedThinking = !hasListedLevels && Array.isArray(listing.thinking) && listing.reasoning === true;
+  const qwenTemplate = providerId === CUSTOM_PROVIDER_ID && !Array.isArray(listing.thinking) && isCustomQwenThinkingModel(listing.id);
+  const reasoning = qwenTemplate || listing.reasoning === true || hasListedLevels;
+  const thinkingLevelMap = hasListedLevels ? thinkingMapFromListed(listing.thinking!) : fixedThinking ? FIXED_THINKING_LEVELS : qwenTemplate ? QWEN_CHAT_TEMPLATE_LEVELS : undefined;
+  const compat = qwenTemplate ? { thinkingFormat: "qwen-chat-template" as const } : fixedThinking ? { supportsReasoningEffort: false } : undefined;
 
   return withMeasuredCapability({
     id: listing.id, name: listing.name || listing.id, api: "openai-completions", provider: providerId, baseUrl: "",
-    reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+    reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}), ...(compat ? { compat } : {}),
     input: listing.images ? ["text", "image"] : ["text"],
     cost: ZERO_COST, contextWindow: listing.contextWindow ?? 128_000, maxTokens: 16_384,
   });

@@ -113,13 +113,20 @@ await esbuild.build({
   const LABELS = new Map([["kimi-coding", "用 Kimi Code 账号登录"], ["xai", "用 SuperGrok 或 X Premium 登录"]]);
   const LIST_APIS = new Set(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "mistral-conversations"]);
   const EXT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const BIN_ORDER = ["high", "medium", "low", "minimal", "xhigh", "max"];
   const modelCaps = (m) => {
-    const supported = !m.reasoning ? ["off"] : EXT_LEVELS.filter((level) => {
+    const raw = !m.reasoning ? ["off"] : EXT_LEVELS.filter((level) => {
       const mapped = m.thinkingLevelMap?.[level];
       if (mapped === null) return false;
       if (level === "xhigh" || level === "max") return mapped !== undefined;
       return true;
     });
+    const compat = m.api === "openai-completions" && m.compat && typeof m.compat === "object" ? m.compat : null;
+    const binary = Boolean(compat && compat.supportsReasoningEffort === false && !compat.thinkingTokenBudgetField && !compat.chatTemplateKwargs && !compat.chatTemplateArgs);
+    const supported = !binary ? raw : [
+      ...(compat?.thinkingFormat && raw.includes("off") ? ["off"] : []),
+      ...(BIN_ORDER.find((level) => raw.includes(level)) ? [BIN_ORDER.find((level) => raw.includes(level))] : []),
+    ];
     const distinct = supported.filter((level) => {
       const mapped = m.thinkingLevelMap?.[level];
       return !(typeof mapped === "string" && mapped !== level && supported.includes(mapped));

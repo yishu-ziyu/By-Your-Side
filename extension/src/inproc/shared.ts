@@ -135,6 +135,22 @@ export function extractEffortLevels(value: Record<string, unknown>): string[] {
   return listed.length && reasoningObj?.mandatory === false && !listed.includes("none") ? [...listed, "none"] : listed;
 }
 
+function hasExplicitEffortList(value: Record<string, unknown>): boolean {
+  const reasoningObj = isRecord(value.reasoning) ? value.reasoning : undefined;
+  const effortObj = isRecord(reasoningObj?.effort) ? reasoningObj.effort : undefined;
+  const thinkEfforts = isRecord(value.think_efforts) ? value.think_efforts : undefined;
+  const capabilities = isRecord(value.capabilities) ? value.capabilities : undefined;
+  const capReasoning = isRecord(capabilities?.reasoning) ? capabilities.reasoning : undefined;
+  return [
+    value.reasoning_levels,
+    value.supported_reasoning_levels,
+    thinkEfforts?.valid_efforts,
+    effortObj?.valid,
+    reasoningObj?.supported_efforts,
+    capReasoning?.effort,
+  ].some(Array.isArray);
+}
+
 export function customCatalogListing(value: unknown): CustomCatalogModel | undefined {
   if (!isRecord(value) || typeof value.id !== "string" || !value.id) return undefined;
   const label = [value.magpie_label, value.display_name, value.name].find((text): text is string => typeof text === "string" && text.trim().length > 0)?.trim();
@@ -148,6 +164,7 @@ export function customCatalogListing(value: unknown): CustomCatalogModel | undef
   const params = Array.isArray(value.supported_parameters) ? value.supported_parameters : [];
   const reasoning = value.reasoning === true || value.supports_reasoning === true || params.includes("reasoning");
   const thinking = extractEffortLevels(value);
+  const keepEmptyThinking = !thinking.length && reasoning && hasExplicitEffortList(value);
   return {
     id: value.id,
     ...(label && label !== value.id ? { name: label } : {}),
@@ -155,7 +172,7 @@ export function customCatalogListing(value: unknown): CustomCatalogModel | undef
     ...(maxTokens ? { maxTokens } : {}),
     ...(images ? { images: true } : {}),
     ...(reasoning ? { reasoning: true } : {}),
-    ...(thinking.length ? { thinking } : {}),
+    ...(thinking.length || keepEmptyThinking ? { thinking } : {}),
   };
 }
 

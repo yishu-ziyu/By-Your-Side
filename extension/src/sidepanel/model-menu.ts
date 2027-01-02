@@ -634,7 +634,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
 
     if (key === "ArrowLeft" && view === "all" && !search.value) return show("main");
 
-    if (view === "main" && key.length === 1 && key !== " " && !event.metaKey && !event.ctrlKey && !event.altKey && models.length > firstLevel().length) {
+    if (view === "main" && key.length === 1 && key !== " " && !event.metaKey && !event.ctrlKey && !event.altKey && main.querySelector(".mm-more")) {
       event.preventDefault();
       show("all", key);
     }

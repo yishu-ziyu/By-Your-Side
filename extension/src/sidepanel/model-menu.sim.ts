@@ -151,6 +151,10 @@ class MiniNode {
     this.listeners.set(type, list);
   }
 
+  dispatch(type: string, event: Record<string, unknown>): void {
+    for (const fn of this.listeners.get(type) ?? []) fn(event);
+  }
+
   click(): void { this.onclick?.({ detail: 1, target: this }); }
 
   matches(selector: string): boolean {
@@ -328,4 +332,16 @@ test("模型菜单在可调档、单档固定、不支持调档三类模型间�
   assert.equal(dialog.querySelector(".mm-main .mm-power-level"), null);
   assert.equal(dialog.querySelector(".mm-main .mm-power-fixed-note")?.textContent, "不支持调节");
   assert.equal(dialog.querySelectorAll(".mm-main .mm-row[data-model]").length, adjustableRows, "快捷模型列表行数保持稳定不跳变");
+
+  menu.update("custom/codex/gpt-6.3-astra", MODELS.slice(0, 4));
+  assert.ok(dialog.querySelector(".mm-main .mm-more"), "总共 4 个模型时首层显示 3 个并保留全部模型入口");
+  dialog.dispatch("keydown", {
+    key: "k",
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(dialog.classList.contains("mm-in-all"), true, "出现全部模型入口时按字母键即可直接跳入搜索");
 });
