@@ -332,4 +332,27 @@ test("跨块围栏未换行前不提前闭合，原地变异与非前缀改写�
     acceptTurn({ type: "text_delta", contentIndex: 0, delta: "CCCC", partial: longRewritePartial }, false),
     undefined,
   );
+
+  const singleLinePartial = makePartial();
+  const singleLineBlock = { type: "text" as const, text: "" };
+  singleLinePartial.content.push(singleLineBlock);
+  assert.ok(acceptTurn({ type: "start", partial: singleLinePartial }, false));
+  const piece = "[参考] 这是一段无换行的长正文内容";
+  const t0 = performance.now();
+  for (let i = 0; i < 4_000; i += 1) {
+    singleLineBlock.text += piece;
+    const out = acceptTurn({ type: "text_delta", contentIndex: 0, delta: piece, partial: singleLinePartial }, false);
+    assert.ok(out);
+  }
+  const singleLineMs = performance.now() - t0;
+  assert.ok(singleLineMs < 80, `4000 single-line deltas took ${singleLineMs.toFixed(2)}ms`);
+
+  const splitOpenerPartial = makePartial();
+  const splitBlock = { type: "text" as const, text: "" };
+  splitOpenerPartial.content.push(splitBlock);
+  assert.ok(acceptTurn({ type: "start", partial: splitOpenerPartial }, false));
+  for (const part of ["```txt\n", "长行前缀".repeat(500) + "<|tool_calls_", "section_begin|>", "\n[Called "]) {
+    splitBlock.text += part;
+    assert.equal(Boolean(acceptTurn({ type: "text_delta", contentIndex: 0, delta: part, partial: splitOpenerPartial }, false)), !toolText(splitBlock.text, true));
+  }
 });

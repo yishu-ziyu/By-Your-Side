@@ -6,12 +6,14 @@ import { RUN_CONTEXT_HEADER } from "./context-fit.js";
 // WHY: 这些是工具记录的文本边界，不是指令。只识别协议形状，不解析或复用其中的工具名、参数和代码。
 const CALL_TAGS = ["<tool_call>", "<|tool_calls_section_begin|>", "<|tool_call_begin|>"];
 const CALL_OPENERS = ["[Called tool ", ...CALL_TAGS];
+const MAX_OPENER_LEN = Math.max(...CALL_OPENERS.map(tag => tag.length));
+const MAX_OPENER_OVERLAP = MAX_OPENER_LEN - 1;
 const TRANSCRIPT = /^\[Called tool [\w.:-]+ with\s*\{/;
 const FENCE_MARK = /^(?:`{3,}|~{3,})/;
 const OMITTED = "[Previous assistant output contained a tool transcript in prose. That text executed nothing.]";
 
-function lineHasCallOpener(line: string): boolean {
-  for (let i = 0, end = line.length - 10; i < end; i += 1) {
+function lineHasCallOpenerFrom(line: string, fromIndex = 0): boolean {
+  for (let i = Math.max(0, fromIndex), end = line.length - 10; i < end; i += 1) {
     const c = line.charCodeAt(i);
     if (c === 0x5b) {
       if (line.charCodeAt(i + 1) === 0x43 && line.startsWith("[Called tool ", i)) return true;
@@ -27,16 +29,19 @@ function lineHasCallOpener(line: string): boolean {
   return false;
 }
 
-function matchesCallTag(trimmed: string): boolean {
+function matchesCallTagAt(text: string, at: number): boolean {
   for (let i = 0; i < CALL_TAGS.length; i += 1) {
-    if (trimmed.startsWith(CALL_TAGS[i]!)) return true;
+    if (text.startsWith(CALL_TAGS[i]!, at)) return true;
   }
   return false;
 }
 
-function matchesCallOpenerPrefix(trimmed: string): boolean {
+function matchesCallOpenerPrefixAt(text: string, at: number): boolean {
+  const rem = text.length - at;
+  if (rem <= 0 || rem > MAX_OPENER_LEN) return false;
+  const sub = at === 0 ? text : text.slice(at);
   for (let i = 0; i < CALL_OPENERS.length; i += 1) {
-    if (CALL_OPENERS[i]!.startsWith(trimmed)) return true;
+    if (CALL_OPENERS[i]!.startsWith(sub)) return true;
   }
   return false;
 }
@@ -46,7 +51,7 @@ export function toolText(text: string, streaming = false): boolean {
   if (!CALL_OPENERS.some(tag => text.includes(tag))) {
     if (!streaming) return false;
     const tail = text.slice(text.lastIndexOf("\n") + 1).trimStart();
-    return !!tail && matchesCallOpenerPrefix(tail);
+    return !!tail && matchesCallOpenerPrefixAt(tail, 0);
   }
   let fence = "";
   let pos = 0;
@@ -64,9 +69,9 @@ export function toolText(text: string, streaming = false): boolean {
       continue;
     }
     if (mark) { fence = mark; continue; }
-    if ((c0 === 0x5b && TRANSCRIPT.test(trimmed)) || (c0 === 0x3c && matchesCallTag(trimmed))) return true;
+    if ((c0 === 0x5b && TRANSCRIPT.test(trimmed)) || (c0 === 0x3c && matchesCallTagAt(trimmed, 0))) return true;
     if (streaming && isLast && (c0 === 0x5b || c0 === 0x3c)
-      && (matchesCallOpenerPrefix(trimmed) || trimmed.startsWith(CALL_OPENERS[0]!))) return true;
+      && (matchesCallOpenerPrefixAt(trimmed, 0) || trimmed.startsWith(CALL_OPENERS[0]!))) return true;
   }
   return false;
 }
@@ -74,6 +79,8 @@ export function toolText(text: string, streaming = false): boolean {
 class StreamToolTextScanner {
   prev = "";
   private tail = "";
+  private tailOpenerFrom = 0;
+  private tailLeadIdx = -1;
   private fence = "";
   private seenOpener = false;
   private violated = false;
@@ -82,15 +89,17 @@ class StreamToolTextScanner {
   reset(): void {
     this.prev = "";
     this.tail = "";
+    this.tailOpenerFrom = 0;
+    this.tailLeadIdx = -1;
     this.fence = "";
     this.seenOpener = false;
     this.violated = false;
     this.lastResult = false;
   }
 
-  private commitCompletedLine(line: string): void {
-    if (!this.seenOpener && lineHasCallOpener(line)) this.seenOpener = true;
-    const trimmed = line.trimStart();
+  private commitCompletedLine(line: string, openerFrom = 0, leadIdx = -1): void {
+    if (!this.seenOpener && lineHasCallOpenerFrom(line, openerFrom)) this.seenOpener = true;
+    const trimmed = leadIdx >= 0 ? (leadIdx === 0 ? line : line.slice(leadIdx)) : line.trimStart();
     if (!trimmed) return;
     const c0 = trimmed.charCodeAt(0);
     const mark = c0 === 0x60 || c0 === 0x7e ? FENCE_MARK.exec(trimmed)?.[0] : undefined;
@@ -102,9 +111,49 @@ class StreamToolTextScanner {
       this.fence = mark;
       return;
     }
-    if ((c0 === 0x5b && TRANSCRIPT.test(trimmed)) || (c0 === 0x3c && matchesCallTag(trimmed))) {
+    if ((c0 === 0x5b && TRANSCRIPT.test(trimmed)) || (c0 === 0x3c && matchesCallTagAt(trimmed, 0))) {
       this.violated = true;
     }
+  }
+
+  private appendToTail(piece: string): boolean {
+    if (!piece) return this.evaluateTail();
+    const prevLen = this.tail.length;
+    const tail = prevLen === 0 ? piece : this.tail + piece;
+    this.tail = tail;
+    if (this.tailLeadIdx < 0) {
+      const trimmedPiece = piece.trimStart();
+      if (trimmedPiece.length > 0) {
+        this.tailLeadIdx = prevLen + (piece.length - trimmedPiece.length);
+      }
+    }
+    if (!this.seenOpener) {
+      if (lineHasCallOpenerFrom(tail, this.tailOpenerFrom)) {
+        this.seenOpener = true;
+      } else {
+        this.tailOpenerFrom = Math.max(0, tail.length - MAX_OPENER_OVERLAP);
+      }
+    }
+    return this.evaluateTail();
+  }
+
+  private evaluateTail(): boolean {
+    const lead = this.tailLeadIdx;
+    if (lead < 0) return (this.lastResult = false);
+    const tail = this.tail;
+    const c0 = tail.charCodeAt(lead);
+    if (c0 !== 0x5b && c0 !== 0x3c) return (this.lastResult = false);
+    if (!this.seenOpener) {
+      return (this.lastResult = matchesCallOpenerPrefixAt(tail, lead));
+    }
+    if (this.fence) return (this.lastResult = false);
+    if (c0 === 0x3c) {
+      return (this.lastResult = matchesCallTagAt(tail, lead) || matchesCallOpenerPrefixAt(tail, lead));
+    }
+    if (tail.startsWith(CALL_OPENERS[0]!, lead)) {
+      return (this.lastResult = true);
+    }
+    return (this.lastResult = matchesCallOpenerPrefixAt(tail, lead));
   }
 
   check(text: string): boolean {
@@ -126,36 +175,28 @@ class StreamToolTextScanner {
     this.prev = text;
     if (this.violated) return (this.lastResult = true);
 
-    const combined = this.tail.length === 0 ? chunk : this.tail + chunk;
-    let pos = 0;
-    let nl = combined.indexOf("\n");
-    while (nl !== -1) {
-      this.commitCompletedLine(combined.slice(pos, nl));
-      if (this.violated) {
-        this.tail = "";
-        return (this.lastResult = true);
-      }
-      pos = nl + 1;
-      nl = combined.indexOf("\n", pos);
+    const firstNl = chunk.indexOf("\n");
+    if (firstNl === -1) {
+      return this.appendToTail(chunk);
     }
-    const tail = pos === 0 ? combined : pos === combined.length ? "" : combined.slice(pos);
-    this.tail = tail;
-    if (!tail) return (this.lastResult = false);
 
-    const tailOpener = !this.seenOpener && lineHasCallOpener(tail);
-    const trimmed = tail.trimStart();
-    if (!trimmed) return (this.lastResult = false);
-    const c0 = trimmed.charCodeAt(0);
-    if (!this.seenOpener && !tailOpener) {
-      if (c0 !== 0x5b && c0 !== 0x3c) return (this.lastResult = false);
-      return (this.lastResult = matchesCallOpenerPrefix(trimmed));
+    const firstLine = this.tail.length === 0 ? chunk.slice(0, firstNl) : this.tail + chunk.slice(0, firstNl);
+    const firstLead = this.tail.length > 0 ? this.tailLeadIdx : -1;
+    this.commitCompletedLine(firstLine, this.tailOpenerFrom, firstLead);
+    this.tail = "";
+    this.tailOpenerFrom = 0;
+    this.tailLeadIdx = -1;
+    if (this.violated) return (this.lastResult = true);
+
+    let pos = firstNl + 1;
+    let nl = chunk.indexOf("\n", pos);
+    while (nl !== -1) {
+      this.commitCompletedLine(chunk.slice(pos, nl));
+      if (this.violated) return (this.lastResult = true);
+      pos = nl + 1;
+      nl = chunk.indexOf("\n", pos);
     }
-    const mark = c0 === 0x60 || c0 === 0x7e ? FENCE_MARK.exec(trimmed)?.[0] : undefined;
-    if (this.fence || mark || (c0 !== 0x5b && c0 !== 0x3c)) return (this.lastResult = false);
-    if ((c0 === 0x5b && TRANSCRIPT.test(trimmed)) || (c0 === 0x3c && matchesCallTag(trimmed))) {
-      return (this.lastResult = true);
-    }
-    return (this.lastResult = matchesCallOpenerPrefix(trimmed) || trimmed.startsWith(CALL_OPENERS[0]!));
+    return pos < chunk.length ? this.appendToTail(chunk.slice(pos)) : (this.lastResult = false);
   }
 }
 
