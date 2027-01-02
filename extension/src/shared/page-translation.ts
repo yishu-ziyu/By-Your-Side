@@ -522,6 +522,30 @@ export function translationInPage(
     return { raw, kind: 'selector', selector: trimmed };
   });
 
+  const collectScopedGroups = (targetEntries: ReadonlyArray<{ element: Element }>, hasQuotes: boolean) => {
+    // WHY: when only explicit element targets are requested (no text quotes), scanning full document.body wastes >100ms on large pages for paragraphs outside the target subtrees.
+    const groups = hasQuotes ? readParagraphs() : new Map<HTMLElement, Text[]>();
+    const scannedScopedRoots = new Set<Node>();
+    for (const { element: targetEl } of targetEntries) {
+      const rootNode = targetEl.getRootNode();
+      const scanRoot: Node = rootNode.nodeType === 11 ? rootNode : targetEl;
+      if (scannedScopedRoots.has(scanRoot)) continue;
+      scannedScopedRoots.add(scanRoot);
+      for (const [el, nodes] of readParagraphs(scanRoot, true)) {
+        const existing = groups.get(el);
+        if (!existing || (!hasQuotes && scanRoot.nodeType === 1 && containsAcrossShadow(scanRoot as Element, el))) {
+          groups.set(el, nodes);
+        } else if (!hasQuotes) {
+          const seen = new Set(existing);
+          for (const node of nodes) {
+            if (!seen.has(node)) { existing.push(node); seen.add(node); }
+          }
+        }
+      }
+    }
+    return groups;
+  };
+
   const resolveScope = () => {
     if (!command.scope) return undefined;
     if (new URL(command.scope.url).href !== location.href) throw new Error('原文对应的网址已变化，未翻译页面。');
@@ -536,16 +560,7 @@ export function translationInPage(
 
     const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
     const hasQuotes = Boolean(command.scope.quotes?.length);
-    // WHY: when only explicit element targets are requested (no text quotes), scanning full document.body wastes >100ms on large pages for paragraphs outside the target subtrees.
-    const groups = hasQuotes ? readParagraphs() : new Map<HTMLElement, Text[]>();
-    const scannedScopedRoots = new Set<Node>();
-    for (const { element: targetEl } of targetEntries) {
-      const rootNode = targetEl.getRootNode();
-      const scanRoot: Node = rootNode.nodeType === 11 ? rootNode : targetEl;
-      if (scannedScopedRoots.has(scanRoot)) continue;
-      scannedScopedRoots.add(scanRoot);
-      for (const [el, nodes] of readParagraphs(scanRoot, true)) if (!groups.has(el)) groups.set(el, nodes);
-    }
+    const groups = collectScopedGroups(targetEntries, hasQuotes);
     const paragraphs = [...groups].map(([element, nodes]) => ({
       element, nodes, text: hasQuotes ? normalize(nodes.map((node, index) => original(element, node, index)).join('')) : '',
     }));

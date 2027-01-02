@@ -746,4 +746,16 @@ test("长页面 (>64 段) 含大量短按钮侧栏时按视口挂标并在滚动
   await pageTranslation({ action: "restore", tabId: 1 }, "lead");
   Object.assign(globalThis, { scrollY: 0 });
   assert.equal(document.querySelectorAll("[data-bys-translation]").length, 0);
+
+  const inlineA = h("span", { ...inline, id: "inline-a" }, "First selected phrase");
+  const inlineB = h("span", { ...inline, id: "inline-b" }, "Second selected phrase");
+  const sharedP = h("p", { id: "shared-p" }, inlineA, " outside ", inlineB);
+  installFakePage(h("body", {}, sharedP), { width: 1200, height: 800 });
+  Object.assign(globalThis, { __bysTranslation: undefined, __bysTranslationState: undefined });
+
+  const inlineBegun = await pageTranslation({ action: "begin", tabId: 1, mode: "translated", scope: { url: location.href, targets: ["#inline-a", "#inline-b"] } }, "lead");
+  assert.equal(inlineBegun.remaining, 2);
+  const inlineBatch = await pageTranslation({ action: "collect", tabId: 1, document: inlineBegun.document, maxBlocks: 4 }, "lead");
+  assert.deepEqual(inlineBatch.blocks.map(b => b.segments[0]!.text), ["First selected phrase", "Second selected phrase"]);
+  await pageTranslation({ action: "restore", tabId: 1 }, "lead");
 });
