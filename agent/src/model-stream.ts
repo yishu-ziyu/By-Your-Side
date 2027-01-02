@@ -54,10 +54,12 @@ export function streamThrough(models: ModelPort, observe: (context: Parameters<S
       await options?.onResponse?.(response, responseModel);
     };
 
-    // WHY: 格式错误只给原模型一次纠正机会。保留工具声明及其权限检查，不重放正文中的参数。
+    // WHY: 格式错误只给原模型一次纠正机会。保留工具声明及其权限检查，不重放正文中的参数；推理模型保留原生 tool_calls 与思考字段以免清空前缀缓存。
     const choice = mode !== "auto" && model.api === "openai-completions" ? {
       toolChoice: mode === "repair" ? "required" : "auto",
-      onPayload: async (payload: unknown, selected: Model<Api>) => observedHistory(await options?.onPayload?.(payload, selected) ?? payload),
+      ...(model.reasoning ? {} : {
+        onPayload: async (payload: unknown, selected: Model<Api>) => observedHistory(await options?.onPayload?.(payload, selected) ?? payload),
+      }),
     } : {};
     const providerCongested = () => (activeStreamsByProvider.get(model.provider) ?? 0) > 1 || models.isProviderBusy?.(model.provider) === true;
     const initialCongested = (activeStreamsByProvider.get(model.provider) ?? 0) > 0 || models.isProviderBusy?.(model.provider) === true;

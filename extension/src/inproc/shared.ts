@@ -156,8 +156,12 @@ export function customCatalogListing(value: unknown): CustomCatalogModel | undef
   const label = [value.magpie_label, value.display_name, value.name].find((text): text is string => typeof text === "string" && text.trim().length > 0)?.trim();
   const limit = isRecord(value.limit) ? value.limit : undefined;
   const topProvider = isRecord(value.top_provider) ? value.top_provider : undefined;
-  const contextWindow = [value.context_length, value.context_window, limit?.context].map(positiveInt).find((size): size is number => size !== undefined);
-  const maxTokens = [value.max_completion_tokens, value.max_output_tokens, value.max_tokens, value.outputTokenLimit, topProvider?.max_completion_tokens, limit?.output].map(positiveInt).find((size): size is number => size !== undefined);
+  const metadata = isRecord(value.metadata) ? value.metadata : undefined;
+  const rawContext = [value.context_length, value.context_window, limit?.context].map(positiveInt).find((size): size is number => size !== undefined);
+  const contextBudget = positiveInt(metadata?.context_budget);
+  // WHY: OpenDesign /v1/models pairs a 1M raw ceiling with a smaller official Agent context_budget (e.g. 232K); capping to context_budget lets ContextFit trim before upstream prefill timeouts or 400 errors.
+  const contextWindow = rawContext && contextBudget ? Math.min(rawContext, contextBudget) : (contextBudget ?? rawContext);
+  const maxTokens = [value.max_completion_tokens, value.max_output_tokens, value.max_tokens, value.outputTokenLimit, topProvider?.max_completion_tokens, limit?.output, metadata?.output_budget].map(positiveInt).find((size): size is number => size !== undefined);
   const inputs = isRecord(value.modalities) && Array.isArray(value.modalities.input) ? value.modalities.input : [];
   const archInputs = isRecord(value.architecture) && Array.isArray(value.architecture.input_modalities) ? value.architecture.input_modalities : [];
   const images = inputs.includes("image") || archInputs.includes("image");

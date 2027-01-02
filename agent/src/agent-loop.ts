@@ -1,5 +1,5 @@
 import { isContextOverflow, type Api, type AssistantMessage, type Model, type Models } from "@earendil-works/pi-ai";
-import { isTransientModelError } from "../../shared/provider-busy.js";
+import { isTransientModelError, permanentModelErrorKind } from "../../shared/provider-busy.js";
 import { isModelTimeoutError } from "../../shared/user-facing.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession, AgentSessionEvent, AgentSessionEventListener, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -58,6 +58,7 @@ export type ModelPort = Pick<ModelRuntime, "completeSimple" | "getAvailable" | "
   backupModel?: () => Model<Api> | undefined;
   backupModels?: () => readonly Model<Api>[];
   isProviderBusy?: (provider: string) => boolean;
+  isCatalogListed?: (provider: string, id: string) => boolean;
   providerName?: (provider: string) => string | undefined;
   observe?: (observer: ModelPortObserver) => ModelPort;
   pi?: Models;
@@ -426,7 +427,10 @@ class FailoverLoop implements AgentLoop {
     const model = this.inner.model;
     if (this.stopped || !model) return false;
     if (isContextOverflow(message, model.contextWindow)) return false;
-    if (!isTransientModelError(message) && !(message.stopReason === "error" && isModelTimeoutError(message.errorMessage ?? ""))) return false;
+    // WHY: OpenDesign gateway node switches can briefly return 404 model_not_found for an active catalog model; fail over to backup instead of dropping the user run.
+    const listedMissing = message.stopReason === "error" && permanentModelErrorKind(message.errorMessage) === "missing"
+      && this.models.isCatalogListed?.(model.provider, model.id) === true;
+    if (!isTransientModelError(message) && !listedMissing && !(message.stopReason === "error" && isModelTimeoutError(message.errorMessage ?? ""))) return false;
     return this.orderedCandidates(model).length > 0;
   }
 

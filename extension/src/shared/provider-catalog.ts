@@ -42,22 +42,23 @@ export const STEPFUN_MODELS = ["step-3.7-flash", "step-3.5-flash-2603", "step-5"
 export const STEPFUN_STEP_PLAN_BASE_URL = "https://api.stepfun.com/step_plan/v1";
 
 export const OPENDESIGN_MODELS: readonly CustomCatalogModel[] = [
-  { id: "deepseek-v4.1-flash-1214", name: "DeepSeek V4.1 Flash 1214", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4.1-flash-eco-1214", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-  { id: "claude-haiku-5.5", contextWindow: 1_000_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4.1-flash", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4.1-flash-eco", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4-flash", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4-flash-vision-exp", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "deepseek-v4-pro", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
-  { id: "gpt-6-luna", contextWindow: 1_050_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "glm-5.3-flash", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "glm-5.3-flashx", contextWindow: 1_000_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "kimi-k2.7-code", contextWindow: 262_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "mimo-v2.6-flash", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "mimo-v2.6-pro", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "kimi-k3.2-flash", name: "Kimi K3.2 Flash", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "kimi-k3.2-flash-eco", name: "Kimi K3.2 Flash Eco", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "deepseek-v4.1-flash-1214", name: "DeepSeek V4.1 Flash 1214", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "deepseek-v4.1-flash-eco-1214", contextWindow: 328_000, maxTokens: 128_000, thinking: OPENDESIGN_EFFORT },
+  { id: "claude-haiku-5.5", contextWindow: 228_000, maxTokens: 128_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "deepseek-v4.1-flash", contextWindow: 328_000, maxTokens: 128_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "deepseek-v4.1-flash-eco", contextWindow: 328_000, maxTokens: 128_000, thinking: OPENDESIGN_EFFORT },
+  { id: "deepseek-v4-flash", contextWindow: 232_000, maxTokens: 32_000, thinking: OPENDESIGN_EFFORT },
+  { id: "deepseek-v4-flash-vision-exp", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "deepseek-v4-pro", contextWindow: 328_000, maxTokens: 128_000, thinking: OPENDESIGN_EFFORT },
+  { id: "gpt-6-luna", contextWindow: 400_000, maxTokens: 128_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "glm-5.3-flash", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "glm-5.3-flashx", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "kimi-k2.7-code", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "mimo-v2.6-flash", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "mimo-v2.6-pro", contextWindow: 232_000, maxTokens: 32_000, images: true, thinking: OPENDESIGN_EFFORT },
   { id: "minimax-m3.1-flash", contextWindow: 1_000_000, images: true, thinking: OPENDESIGN_EFFORT },
-  { id: "hy4-preview", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
 ];
 
 export const COMMANDCODE_BASE_URL = "https://api.commandcode.ai/provider";
