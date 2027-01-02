@@ -1,7 +1,7 @@
-import { cardSpans } from "../../../shared/answer-cards.js";
+import { cardSpans, type CardSpan } from "../../../shared/answer-cards.js";
 import { IncrementalBlockFreezer, type StreamBlock, type StreamBlockKind } from "../../../shared/block-freezer.js";
 import { escHtml } from "../../../shared/code-highlight.js";
-import { repairStreamingTail } from "../../../shared/streaming-tail.js";
+import { repairStreamingTail, type StreamingTailRepair } from "../../../shared/streaming-tail.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { D_STREAM_FADE } from "../shared/motion-tokens.js";
 import { patchNodes, unwrapAll } from "../shared/patch-nodes.js";
@@ -36,10 +36,20 @@ interface MountedSlot {
   nodes: ChildNode[];
   visibleLen: number;
   fades: Fade[];
+  lastBlockStart?: number;
+  lastCodeStart?: number;
+  lastCodeEnd?: number;
+  lastCodeEl?: HTMLElement;
   lastCodeText?: string;
   lastHighlightAt?: number;
   lastStructuralAt?: number;
   lastCardCloseTags?: number;
+  lastRepair?: StreamingTailRepair;
+  tableHeader?: string;
+  tableFrozenPrefix?: string;
+  tableFrozenPlain?: boolean;
+  tableFrozenRowCount?: number;
+  tableFrozenTextLen?: number;
 }
 
 function isSelectionTouching(node: Node): boolean {
@@ -66,22 +76,128 @@ function snapCharBoundary(text: string, targetIdx: number): number {
   return Math.min(text.length, idx);
 }
 
-function cardFastForward(text: string, at: number): number {
-  for (const { start, end } of cardSpans(text)) {
+const NON_WS_CHECK = /\S/g;
+
+function hasNonWsRange(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const c = text.charCodeAt(i);
+
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    if (c < 128) return true;
+    NON_WS_CHECK.lastIndex = i;
+    const m = NON_WS_CHECK.exec(text);
+
+    return Boolean(m && m.index < end);
+  }
+
+  return false;
+}
+
+function cardFastForward(text: string, spans: readonly CardSpan[], at: number): number {
+  for (const { start, end } of spans) {
     if (end <= at) continue;
 
-    return start <= at || !text.slice(at, start).trim() ? end : at;
+    return start <= at || !hasNonWsRange(text, at, start) ? end : at;
   }
 
   return at;
 }
 
 function parseCodeFence(raw: string): { lang: string; code: string } | null {
-  const match = /^ {0,3}(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)(?:\n {0,3}\1[ \t]*)?$/.exec(raw.trimEnd());
+  const trimmed = raw.trim();
+  let p = 0;
 
-  if (!match) return null;
+  while (p < trimmed.length && trimmed.charCodeAt(p) === 32) p += 1;
+  if (p > 3 || p >= trimmed.length) return null;
+  const ch = trimmed.charCodeAt(p);
 
-  return { lang: (match[2] ?? "").trim().split(/\s+/)[0] ?? "", code: match[3] ?? "" };
+  if (ch !== 96 && ch !== 126) return null;
+  const fenceStart = p;
+
+  while (p < trimmed.length && trimmed.charCodeAt(p) === ch) p += 1;
+  const fenceLen = p - fenceStart;
+
+  if (fenceLen < 3) return null;
+  const firstNl = trimmed.indexOf("\n", p);
+
+  if (firstNl < 0) return null;
+  const lang = trimmed.slice(p, firstNl).trim().split(/\s+/)[0] ?? "";
+  let codeEnd = trimmed.length;
+  const lastNl = trimmed.lastIndexOf("\n");
+
+  if (lastNl > firstNl) {
+    let q = lastNl + 1;
+    let spaces = 0;
+
+    while (q < trimmed.length && spaces < 3 && trimmed.charCodeAt(q) === 32) { q += 1; spaces += 1; }
+    let run = 0;
+
+    while (q < trimmed.length && trimmed.charCodeAt(q) === ch) { q += 1; run += 1; }
+    if (run === fenceLen) {
+      while (q < trimmed.length && (trimmed.charCodeAt(q) === 32 || trimmed.charCodeAt(q) === 9)) q += 1;
+      if (q === trimmed.length) codeEnd = lastNl;
+    }
+  }
+
+  return { lang, code: trimmed.slice(firstNl + 1, codeEnd) };
+}
+
+const TABLE_INLINE_SYNTAX = /[*_~`$\\[\]<]/;
+
+function parseLiveCodeDirect(raw: string): { lang: string; codeStart: number; codeEnd: number } | null {
+  let openStart = 0;
+
+  while (openStart < raw.length) {
+    let s = openStart;
+
+    while (s < raw.length && (raw.charCodeAt(s) === 32 || raw.charCodeAt(s) === 9 || raw.charCodeAt(s) === 13)) s += 1;
+    if (s < raw.length && raw.charCodeAt(s) === 10) { openStart = s + 1; continue; }
+    break;
+  }
+  const firstNl = raw.indexOf("\n", openStart);
+  let p = openStart;
+
+  while (p < raw.length && p - openStart < 3 && raw.charCodeAt(p) === 32) p += 1;
+  if (p >= raw.length) return null;
+  const ch = raw.charCodeAt(p);
+
+  if (ch !== 96 && ch !== 126) return null;
+  const lineEnd = firstNl < 0 ? raw.length : firstNl;
+  const fenceStart = p;
+
+  while (p < lineEnd && raw.charCodeAt(p) === ch) p += 1;
+  if (p - fenceStart < 3) return null;
+  if (ch === 96) {
+    for (let k = p; k < lineEnd; k += 1) if (raw.charCodeAt(k) === 96) return null;
+  }
+  if (firstNl < 0 || firstNl === raw.length - 1) return null;
+  const fence3 = ch === 96 ? "```" : "~~~";
+  const endsNl = raw.charCodeAt(raw.length - 1) === 10;
+  const lastLineStart = endsNl ? raw.length : raw.lastIndexOf("\n") + 1;
+  const innerHit = raw.indexOf(fence3, firstNl + 1);
+
+  if (innerHit >= 0 && innerHit < lastLineStart) return null;
+  if (!endsNl) {
+    let q = lastLineStart;
+    let lead = 0;
+
+    while (q < raw.length && lead <= 3 && (raw.charCodeAt(q) === 32 || raw.charCodeAt(q) === 9)) { q += 1; lead += 1; }
+    if (lead <= 3 && q < raw.length && raw.charCodeAt(q) === ch) return null;
+  }
+  const lang = raw.slice(p, firstNl).trim().split(/\s+/)[0] ?? "";
+  const codeEnd = endsNl ? raw.length - 1 : raw.length;
+
+  return { lang, codeStart: firstNl + 1, codeEnd };
+}
+
+function countCharFrom(text: string, charCode: number, from: number): number {
+  let count = 0;
+
+  for (let i = from; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === charCode) count += 1;
+  }
+
+  return count;
 }
 
 function collectTexts(nodes: ChildNode[]): Text[] {
@@ -154,17 +270,21 @@ function disjointFades(fades: Fade[]): Fade[] {
   return ranges;
 }
 
-function wrapRanges(nodes: ChildNode[], fades: Fade[], now: number): void {
+function wrapRanges(nodes: ChildNode[], fades: Fade[], now: number, initialOffset = 0): void {
   if (!fades.length) return;
   const ranges = disjointFades(fades);
+
+  if (!ranges.length) return;
+  const minFrom = ranges[ranges.length - 1]!.from;
   const texts = collectTexts(nodes);
-  let offset = 0;
+  let offset = initialOffset;
 
   for (const node of texts) {
     const start = offset;
     const end = offset + node.data.length;
 
     offset = end;
+    if (end <= minFrom) continue;
     // WHY: 单元格之间的空白一旦包进元素，浏览器会临时补出空格子，把各列挤开，淡完又弹回来。
     if (node.parentElement?.matches("table, thead, tbody, tfoot, tr") || node.parentElement?.closest(".gen-card, .code-block-head")) continue;
     for (const range of ranges) {
@@ -258,10 +378,38 @@ function highlightStaticCodeBlocks(root: HTMLElement): void {
   }
 }
 
+function isPurePipeRows(slice: string): boolean {
+  if (!slice) return false;
+  let i = 0;
+
+  while (i < slice.length) {
+    let p = i;
+
+    while (p < slice.length && p - i < 3 && slice.charCodeAt(p) === 32) p += 1;
+    if (p >= slice.length || slice.charCodeAt(p) !== 124) return false;
+    const nl = slice.indexOf("\n", p + 1);
+
+    if (nl < 0) return true;
+    i = nl + 1;
+  }
+
+  return true;
+}
+
 // WHY: 正文隔开的示意和节点引用仍可能属于同一条回答。把关联范围交给同一次解析，
 // 否则先冻结的块看不到后来的来源，也不知道后来出现了重名节点。
 function withReferenceContext(blocks: StreamBlock[], text: string): StreamBlock[] {
-  if (blocks.length < 2 || !text.includes("<cite") || (!text.includes("<sketch") && !text.includes("<diagram>"))) return blocks;
+  if (blocks.length < 2) return blocks;
+  let hasVisual = false;
+  let hasCite = false;
+
+  for (const block of blocks) {
+    if (block.kind === "code") continue;
+    if (!hasVisual && (block.raw.includes("<sketch") || block.raw.includes("<diagram>"))) hasVisual = true;
+    if (!hasCite && block.raw.includes("<cite")) hasCite = true;
+    if (hasVisual && hasCite) break;
+  }
+  if (!hasVisual || !hasCite) return blocks;
   let first = -1;
   let last = -1;
 
@@ -310,20 +458,41 @@ class Reveal {
   private lastPushLen = 0;
   private entered = false;
   private cardSignature = "";
+  private cachedSpansText = "";
+  private cachedSpans: CardSpan[] = [];
   private readonly id = ++blockKeyCounter;
   private readonly freezer = new IncrementalBlockFreezer();
   private slots: MountedSlot[] = [];
 
   constructor(private readonly el: HTMLElement, private readonly opts: Options) {}
 
+  private static readonly CARD_TAG_TAIL = /<\/?(?:card|app|ui|sketch|diagram)\b/;
+
+  private targetCardSpans(): readonly CardSpan[] {
+    if (this.cachedSpansText !== this.target) {
+      const prev = this.cachedSpansText;
+      const canReuse = prev.length > 0
+        && this.target.length >= prev.length
+        && this.target.slice(0, prev.length) === prev
+        && this.cachedSpans.every((s) => s.closed && !s.bare)
+        && !Reveal.CARD_TAG_TAIL.test(this.target.slice(Math.max(0, prev.length - 16)));
+
+      this.cachedSpansText = this.target;
+      if (!canReuse) this.cachedSpans = cardSpans(this.target);
+    }
+
+    return this.cachedSpans;
+  }
+
   update(text: string, final: boolean, after?: () => void): void {
     const now = performance.now();
 
-    if (!text.startsWith(this.target.slice(0, this.shown))) {
+    if (!(text.length >= this.target.length && text.slice(0, this.target.length) === this.target)) {
       let common = 0;
+      const limit = Math.min(this.shown, text.length);
 
-      while (common < this.shown && text[common] === this.target[common]) common += 1;
-      this.rewind(common);
+      while (common < limit && text.charCodeAt(common) === this.target.charCodeAt(common)) common += 1;
+      if (common < this.shown) this.rewind(common);
     }
 
     const deltaLen = Math.max(0, text.length - this.lastPushLen);
@@ -398,7 +567,8 @@ class Reveal {
       return;
     }
 
-    const jumped = cardFastForward(this.target, this.shown);
+    const spans = this.targetCardSpans();
+    const jumped = cardFastForward(this.target, spans, this.shown);
 
     if (jumped > this.shown) {
       this.shown = jumped;
@@ -419,7 +589,7 @@ class Reveal {
       if (step > 0) {
         this.carryChars = Math.max(0, this.carryChars - step);
         const nextIdx = snapCharBoundary(this.target, Math.min(this.target.length, this.shown + step));
-        const advanced = cardFastForward(this.target, nextIdx);
+        const advanced = cardFastForward(this.target, spans, nextIdx);
 
         if (advanced > this.shown) {
           this.shown = advanced;
@@ -514,13 +684,14 @@ class Reveal {
     const cardsChanged = nextCardSig !== this.cardSignature;
 
     this.cardSignature = nextCardSig;
-    const cardsSource = blocks.some((b) => b.hasRef) ? extractCardsSource(shownText) : "";
+    let cardsSource: string | undefined;
+    const getCardsSource = () => (cardsSource ??= extractCardsSource(shownText));
 
     for (let i = 0; i < blocks.length; i += 1) {
       const block = blocks[i]!;
       const isTail = i === blocks.length - 1;
 
-      this.commitBlock(i, block, isTail && !final, final, cardsChanged, cardsSource, now);
+      this.commitBlock(i, block, isTail && !final, final, cardsChanged, getCardsSource, now);
     }
 
     while (this.slots.length > blocks.length) {
@@ -536,14 +707,14 @@ class Reveal {
     isLiveTail: boolean,
     final: boolean,
     cardsChanged: boolean,
-    cardsSource: string,
+    getCardsSource: () => string,
     now: number,
   ): void {
     const prev = this.slots[index];
 
     if (prev && prev.frozen && block.frozen && prev.raw === block.raw) {
       if (block.kind !== "card" && block.hasRef && cardsChanged && !prev.nodes.some(isSelectionTouching)) {
-        this.renderProseSlot(index, prev, block, block.raw, cardsSource, now, false);
+        this.renderProseSlot(index, prev, block, block.raw, getCardsSource(), now, false);
         markFrozenNodes(prev.nodes);
       }
 
@@ -552,6 +723,8 @@ class Reveal {
 
     if (prev && prev.raw === block.raw && prev.frozen === block.frozen) return;
 
+    let liveRepair: StreamingTailRepair | undefined;
+
     if (
       isLiveTail &&
       block.kind === "markdown" &&
@@ -559,10 +732,14 @@ class Reveal {
       prev.kind === "markdown" &&
       !prev.frozen &&
       !block.hasRef &&
-      block.raw.startsWith(prev.raw) &&
-      this.tryFastProseAppend(prev, block.raw, now)
+      block.raw.startsWith(prev.raw)
     ) {
-      return;
+      const delta = block.raw.slice(prev.raw.length);
+
+      if (delta && PLAIN_PROSE_DELTA.test(delta)) {
+        liveRepair = repairStreamingTail(block.raw);
+        if (this.tryFastProseAppend(prev, block.raw, delta, liveRepair, now)) return;
+      }
     }
 
     if (isLiveTail && prev && prev.kind === "table" && block.kind === "table") {
@@ -574,13 +751,21 @@ class Reveal {
     const slot = prev ?? this.createSlot(block);
 
     this.slots[index] = slot;
-    if (block.kind === "code") this.renderCodeSlot(index, slot, block, now, isLiveTail);
-    else if (block.kind === "card") this.renderCardSlot(index, slot, block, now, final);
-    else {
-      const effective = isLiveTail ? repairStreamingTail(block.raw).text : block.raw;
+    if (block.kind === "code") {
+      this.renderCodeSlot(index, slot, block, now, isLiveTail);
+      slot.lastRepair = undefined;
+    } else if (block.kind === "card") {
+      this.renderCardSlot(index, slot, block, now, final);
+      slot.lastRepair = undefined;
+    } else {
+      const repair = isLiveTail
+        ? (liveRepair ?? this.repairTableFast(slot, block) ?? repairStreamingTail(block.raw))
+        : undefined;
+      const effective = repair ? repair.text : block.raw;
 
-      this.renderProseSlot(index, slot, block, effective, cardsSource, now, isLiveTail);
+      this.renderProseSlot(index, slot, block, effective, block.hasRef ? getCardsSource() : "", now, isLiveTail);
       slot.lastStructuralAt = now;
+      slot.lastRepair = repair;
     }
 
     slot.raw = block.raw;
@@ -633,13 +818,16 @@ class Reveal {
     slot.nodes = nextNodes;
   }
 
-  private tryFastProseAppend(slot: MountedSlot, nextRaw: string, now: number): boolean {
-    const delta = nextRaw.slice(slot.raw.length);
+  private tryFastProseAppend(
+    slot: MountedSlot,
+    nextRaw: string,
+    delta: string,
+    repair: StreamingTailRepair,
+    now: number,
+  ): boolean {
+    const prevRepair = slot.lastRepair ?? repairStreamingTail(slot.raw);
 
-    if (!delta || !PLAIN_PROSE_DELTA.test(delta)) return false;
-    const repair = repairStreamingTail(nextRaw);
-    const prevRepair = repairStreamingTail(slot.raw);
-
+    slot.lastRepair = prevRepair;
     if (repair.suffix !== prevRepair.suffix || repair.keptLength !== prevRepair.keptLength + delta.length) return false;
     const lastText = lastVisibleText(slot.nodes);
 
@@ -669,6 +857,7 @@ class Reveal {
     slot.fades.push({ from: prevLen, to: slot.visibleLen, at: now });
     slot.raw = nextRaw;
     slot.repaired = repair.text;
+    slot.lastRepair = repair;
 
     return true;
   }
@@ -687,10 +876,16 @@ class Reveal {
       slot.nodes = [];
       slot.visibleLen = 0;
       slot.repaired = effective;
+      slot.tableHeader = undefined;
 
       return;
     }
-    if (slot.repaired === effective && slot.nodes.some(isSelectionTouching)) return;
+    if (slot.repaired === effective && ((isLive && !block.hasRef && slot.nodes.length > 0) || slot.nodes.some(isSelectionTouching))) return;
+
+    if (block.kind === "table" && !block.hasRef && this.tryIncrementalTableUpdate(slot, effective, now, isLive)) {
+      return;
+    }
+    slot.tableHeader = undefined;
 
     const html = block.hasRef && cardsSource ? this.opts.render(`${effective}\n\n${cardsSource}`) : this.opts.render(effective);
     const fresh = block.hasRef && cardsSource
@@ -718,42 +913,195 @@ class Reveal {
     }
   }
 
+  private repairTableFast(slot: MountedSlot, block: StreamBlock): StreamingTailRepair | null {
+    if (
+      block.kind !== "table"
+      || !slot.tableHeader
+      || !slot.tableFrozenPrefix
+      || !slot.tableFrozenPlain
+      || slot.tableFrozenPrefix.length <= slot.tableHeader.length
+      || !block.raw.startsWith(slot.tableFrozenPrefix)
+    ) {
+      return null;
+    }
+    const tail = block.raw.slice(slot.tableFrozenPrefix.length);
+
+    if (!tail || !isPurePipeRows(tail) || tail.includes("```") || tail.includes("~~~") || tail.includes("$$")) return null;
+    const mini = repairStreamingTail(slot.tableHeader + tail);
+    const deltaKeep = mini.keptLength - slot.tableHeader.length;
+
+    if (deltaKeep < 0) return null;
+    const keptLength = slot.tableFrozenPrefix.length + deltaKeep;
+
+    return {
+      keptLength,
+      suffix: mini.suffix,
+      text: keptLength === block.raw.length && !mini.suffix ? block.raw : block.raw.slice(0, keptLength) + mini.suffix,
+    };
+  }
+
+  private tryIncrementalTableUpdate(slot: MountedSlot, effective: string, now: number, isLive: boolean): boolean {
+    if (slot.nodes.length !== 1) return false;
+    const tableEl = slot.nodes[0];
+
+    if (!(tableEl instanceof HTMLElement) || tableEl.tagName !== "TABLE" || isSelectionTouching(tableEl)) return false;
+    let tableStart = 0;
+
+    while (tableStart < effective.length) {
+      let s = tableStart;
+
+      while (s < effective.length && (effective.charCodeAt(s) === 32 || effective.charCodeAt(s) === 9 || effective.charCodeAt(s) === 13)) s += 1;
+      if (s < effective.length && effective.charCodeAt(s) === 10) { tableStart = s + 1; continue; }
+      break;
+    }
+    const firstNl = effective.indexOf("\n", tableStart);
+    const secondNl = firstNl >= 0 ? effective.indexOf("\n", firstNl + 1) : -1;
+
+    if (secondNl < 0) return false;
+    const headerPrefix = effective.slice(0, secondNl + 1);
+    const tbody = tableEl.querySelector(":scope > tbody");
+
+    if (!tbody) return false;
+    if (slot.tableHeader !== headerPrefix || !slot.tableFrozenPrefix || !effective.startsWith(slot.tableFrozenPrefix)) {
+      for (const c of [...tbody.childNodes]) if (c.nodeType === Node.TEXT_NODE) c.remove();
+      slot.tableHeader = headerPrefix;
+      slot.tableFrozenPrefix = headerPrefix;
+      slot.tableFrozenPlain = !TABLE_INLINE_SYNTAX.test(headerPrefix);
+      slot.tableFrozenRowCount = 0;
+      slot.tableFrozenTextLen = (tableEl.textContent?.length ?? 0) - (tbody.textContent?.length ?? 0);
+    }
+
+    const tailSlice = effective.slice(slot.tableFrozenPrefix.length);
+
+    if (!isPurePipeRows(tailSlice)) return false;
+    const freshNodes = topNodes(this.opts.render(headerPrefix + tailSlice), this.el);
+
+    if (freshNodes.length !== 1 || !(freshNodes[0] instanceof HTMLElement) || freshNodes[0].tagName !== "TABLE") return false;
+    const freshTbody = freshNodes[0].querySelector(":scope > tbody");
+
+    if (!freshTbody) return false;
+    const frozenRows = slot.tableFrozenRowCount ?? 0;
+    const existingRows = tbody.children;
+    const activeOldRows: Element[] = [];
+
+    for (let i = frozenRows; i < existingRows.length; i += 1) activeOldRows.push(existingRows[i]!);
+    const fadeSpans: Element[] = [];
+
+    if (!isLive) {
+      for (const fade of tableEl.querySelectorAll(".chunk-fade")) fadeSpans.push(fade);
+    } else {
+      for (const row of activeOldRows) {
+        for (const fade of row.querySelectorAll(".chunk-fade")) fadeSpans.push(fade);
+      }
+    }
+    if (fadeSpans.length > 0) unwrapAll(fadeSpans);
+    const patchedTail = patchNodes(activeOldRows, [...freshTbody.children]);
+
+    for (let r = 0; r < patchedTail.length; r += 1) {
+      const want = patchedTail[r]!;
+      const cur = tbody.children[frozenRows + r];
+
+      if (!cur) tbody.append(want);
+      else if (cur !== want) cur.replaceWith(want);
+    }
+    while (tbody.children.length > frozenRows + patchedTail.length) {
+      tbody.children[tbody.children.length - 1]?.remove();
+    }
+
+    const baseOffset = slot.tableFrozenTextLen ?? 0;
+    const tailTextLen = patchedTail.reduce((sum, n) => sum + (n.textContent?.length ?? 0), 0);
+    const prevLen = slot.visibleLen;
+    const nextLen = baseOffset + tailTextLen;
+    const fades = slot.fades
+      .filter((f) => now - f.at < D_STREAM_FADE && f.from < nextLen)
+      .map((f) => ({ ...f, to: Math.min(f.to, nextLen) }));
+
+    if (isLive && nextLen > prevLen) fades.push({ from: prevLen, to: nextLen, at: now });
+    slot.visibleLen = nextLen;
+    slot.repaired = effective;
+    slot.fades = fades;
+    if (isLive && fades.length > 0) wrapRanges(patchedTail, fades, now, baseOffset);
+
+    if (patchedTail.length > 1) {
+      let advancePos = 0;
+      let frozenAddedRows = 0;
+      let frozenAddedChars = 0;
+
+      while (frozenAddedRows < patchedTail.length - 1) {
+        const nl = tailSlice.indexOf("\n", advancePos);
+
+        if (nl < 0) break;
+        advancePos = nl + 1;
+        frozenAddedChars += patchedTail[frozenAddedRows]!.textContent?.length ?? 0;
+        frozenAddedRows += 1;
+      }
+      if (frozenAddedRows > 0) {
+        const addedSlice = tailSlice.slice(0, advancePos);
+
+        slot.tableFrozenPrefix += addedSlice;
+        if (slot.tableFrozenPlain && TABLE_INLINE_SYNTAX.test(addedSlice)) slot.tableFrozenPlain = false;
+        slot.tableFrozenRowCount = frozenRows + frozenAddedRows;
+        slot.tableFrozenTextLen = baseOffset + frozenAddedChars;
+      }
+    }
+
+    return true;
+  }
+
   private renderCodeSlot(index: number, slot: MountedSlot, block: StreamBlock, now: number, isLive: boolean): void {
     const codeLive = isLive && !block.frozen;
-    const repaired = codeLive ? repairStreamingTail(block.raw).text : block.raw;
+    const direct = codeLive ? parseLiveCodeDirect(block.raw) : null;
+    let lang: string;
+    let fallbackCode: string | undefined;
+    let fallbackRepaired: string | undefined;
 
-    if (!repaired.trim()) return;
-    const parsed = parseCodeFence(repaired);
+    if (direct) {
+      lang = direct.lang;
+    } else {
+      slot.lastCodeStart = undefined;
+      slot.lastCodeEnd = undefined;
+      const repaired = codeLive ? repairStreamingTail(block.raw).text : block.raw;
 
-    if (!parsed) {
-      this.renderProseSlot(index, slot, block, repaired, "", now, codeLive);
+      if (!hasNonWsRange(repaired, 0, repaired.length)) return;
+      const parsed = parseCodeFence(repaired);
 
-      return;
+      if (!parsed) {
+        this.renderProseSlot(index, slot, block, repaired, "", now, codeLive);
+
+        return;
+      }
+      lang = parsed.lang;
+      fallbackCode = parsed.code;
+      fallbackRepaired = repaired;
     }
-    const { lang, code } = parsed;
     const isMermaid = lang.toLowerCase() === "mermaid";
 
     // WHY: 流式阶段的 Mermaid 源码尚未闭合，不能提前交给 withMermaidDiagrams 冻结成残图；等围栏收尾后再整块转成图表与折叠源码。
     if (isMermaid && !codeLive) {
-      const nodes = topNodes(this.opts.render(repaired), this.el);
+      const code = fallbackCode ?? block.raw.slice(direct!.codeStart, direct!.codeEnd);
+      const fullRepaired = fallbackRepaired ?? block.raw;
+      const nodes = topNodes(this.opts.render(fullRepaired), this.el);
 
       this.mountSlotNodes(index, slot, nodes);
       const renderedCode = findCodeElement(slot.nodes);
 
-      if (renderedCode) this.scheduleCodeHighlight(slot, renderedCode, code, lang, now, true);
+      if (renderedCode) {
+        slot.lastCodeEl = renderedCode;
+        this.scheduleCodeHighlight(slot, renderedCode, code, lang, now, true);
+      }
       slot.lastCodeText = code;
-      slot.repaired = repaired;
+      slot.repaired = fullRepaired;
       slot.visibleLen = code.length;
 
       return;
     }
 
-    let codeEl = findCodeElement(slot.nodes);
+    let codeEl = slot.lastCodeEl?.isConnected ? slot.lastCodeEl : findCodeElement(slot.nodes);
     let created = false;
 
     if (!codeEl) {
       created = true;
-      const initial = isMermaid ? "```mermaid\n\n```" : repaired;
+      const initial = isMermaid ? "```mermaid\n\n```" : (fallbackRepaired ?? repairStreamingTail(block.raw).text);
       const nodes = topNodes(this.opts.render(initial), this.el);
 
       if (codeLive) for (const n of nodes) if (n instanceof HTMLElement) n.classList.add("stream-block-enter");
@@ -761,10 +1109,28 @@ class Reveal {
       codeEl = findCodeElement(slot.nodes);
     }
     if (!codeEl) return;
+    slot.lastCodeEl = codeEl;
 
-    const prevCode = slot.lastCodeText ?? "";
-    const isPureAppend = !created && code.startsWith(prevCode);
-    const appended = isPureAppend ? code.slice(prevCode.length) : "";
+    let isPureAppend = false;
+    let appended = "";
+
+    if (
+      !created
+      && direct
+      && slot.lastBlockStart === block.start
+      && slot.lastCodeStart === direct.codeStart
+      && slot.lastCodeEnd !== undefined
+      && direct.codeEnd >= slot.lastCodeEnd
+    ) {
+      isPureAppend = true;
+      appended = direct.codeEnd > slot.lastCodeEnd ? block.raw.slice(slot.lastCodeEnd, direct.codeEnd) : "";
+    } else if (!created) {
+      const code = fallbackCode ?? block.raw.slice(direct!.codeStart, direct!.codeEnd);
+      const prevCode = slot.lastCodeText ?? "";
+
+      isPureAppend = code.startsWith(prevCode);
+      appended = isPureAppend ? code.slice(prevCode.length) : "";
+    }
 
     if (isPureAppend && appended.length > 0 && !isSelectionTouching(codeEl)) {
       const span = fadeSpan(0);
@@ -772,13 +1138,23 @@ class Reveal {
       span.textContent = appended;
       codeEl.append(span);
     } else if ((created || !isPureAppend) && !isSelectionTouching(codeEl)) {
+      const code = fallbackCode ?? block.raw.slice(direct!.codeStart, direct!.codeEnd);
+
       codeEl.textContent = code;
     }
 
+    const code = fallbackCode ?? block.raw.slice(direct!.codeStart, direct!.codeEnd);
+    const eager = !codeLive || created || appended.includes("\n");
+
+    if (direct) {
+      slot.lastBlockStart = block.start;
+      slot.lastCodeStart = direct.codeStart;
+      slot.lastCodeEnd = direct.codeEnd;
+    }
     slot.lastCodeText = code;
-    slot.repaired = repaired;
+    slot.repaired = fallbackRepaired ?? "";
     slot.visibleLen = code.length;
-    this.scheduleCodeHighlight(slot, codeEl, code, lang, now, !codeLive || created || appended.includes("\n"));
+    this.scheduleCodeHighlight(slot, codeEl, code, lang, now, eager);
   }
 
   private scheduleCodeHighlight(
@@ -810,7 +1186,9 @@ class Reveal {
   }
 
   private renderCardSlot(index: number, slot: MountedSlot, block: StreamBlock, now: number, final: boolean): void {
-    const closeTags = (block.raw.match(/>/g) ?? []).length;
+    const closeTags = slot.lastCardCloseTags !== undefined && block.raw.length >= slot.raw.length && block.raw.slice(0, slot.raw.length) === slot.raw
+      ? slot.lastCardCloseTags + countCharFrom(block.raw, 62, slot.raw.length)
+      : countCharFrom(block.raw, 62, 0);
     const tagChanged = closeTags !== (slot.lastCardCloseTags ?? -1);
 
     if (!final && !block.frozen && !tagChanged && slot.lastStructuralAt && now - slot.lastStructuralAt < CARD_INTERVAL) return;

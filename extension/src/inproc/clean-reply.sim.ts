@@ -97,3 +97,99 @@ test("流式工具参数含 JSON 转义零宽字符时及时清洗，普通工�
   await drainPromise;
   assert.equal(JSON.stringify(inPlaceSeen).includes(ZWSP), false, "in-place mutated toolCall block after toolcall_start must be cleaned on delta");
 });
+
+test("句尾暂挂零宽字符后接中文与原地复用 partial 时，每一步增量快照都与整段清洗完全一致", async () => {
+  const source = createAssistantMessageEventStream();
+  const out = cleanReplyStream(source);
+  const reader = out[Symbol.asyncIterator]();
+  const partial = message([]);
+  const block = { type: "text" as const, text: "" };
+
+  source.push({ type: "start", partial });
+  await reader.next();
+  partial.content.push(block);
+  source.push({ type: "text_start", contentIndex: 0, partial });
+  await reader.next();
+
+  const steps = [`a${ZWSP}`, "中", `b${ZWSP}`, "c", `${ZWSP}`];
+  const deltas: string[] = [];
+  for (const delta of steps) {
+    block.text += delta;
+    source.push({ type: "text_delta", contentIndex: 0, delta, partial });
+    const next = (await reader.next()).value as AssistantMessageEvent;
+    assert.equal(next.type, "text_delta");
+    deltas.push(next.delta);
+    const expectedPartial = cleanReply(message([{ type: "text", text: block.text }]));
+    assert.deepEqual(next.partial.content, expectedPartial.content);
+    if (block.text === `a${ZWSP}中`) assert.equal(next.partial, partial);
+  }
+
+  block.text = `改写终稿 sm${ZWSP}oke@example.com`;
+  source.push({ type: "text_end", contentIndex: 0, content: block.text, partial });
+  const ended = (await reader.next()).value as AssistantMessageEvent;
+  assert.equal(ended.type, "text_end");
+  assert.equal(ended.content, `改写终稿 ${EMAIL}`);
+  assert.deepEqual(ended.partial.content, [{ type: "text", text: `改写终稿 ${EMAIL}` }]);
+
+  source.push({ type: "done", reason: "stop", message: partial });
+  const done = (await reader.next()).value as AssistantMessageEvent;
+  source.end();
+  assert.equal(deltas.join(""), `a${ZWSP}中bc`);
+  assert.equal(done.type, "done");
+  assert.deepEqual(done.message.content, [{ type: "text", text: `改写终稿 ${EMAIL}` }]);
+});
+
+test("跨块 JSON 转义、原地变异同一 arguments 容器及同长非前缀改写均与整段清洗完全一致", async () => {
+  const source = createAssistantMessageEventStream();
+  const out = cleanReplyStream(source);
+  const reader = out[Symbol.asyncIterator]();
+
+  const partial = message([]);
+  const textBlock = { type: "text" as const, text: "" };
+  const inPlaceArgs: { code: string; items: string[] } = { code: "init", items: ["ok"] };
+  const tool = { type: "toolCall" as const, id: "tc-mut", name: "run", arguments: inPlaceArgs };
+
+  source.push({ type: "start", partial });
+  await reader.next();
+  partial.content.push(textBlock, tool);
+
+  textBlock.text = "ab";
+  source.push({ type: "text_delta", contentIndex: 0, delta: "ab", partial });
+  assert.deepEqual(((await reader.next()).value as AssistantMessageEvent & { partial: AssistantMessage }).partial.content[0], { type: "text", text: "ab" });
+
+  textBlock.text = `x${ZWSP}y`;
+  source.push({ type: "text_delta", contentIndex: 0, delta: "y", partial });
+  assert.deepEqual(((await reader.next()).value as AssistantMessageEvent & { partial: AssistantMessage }).partial.content[0], { type: "text", text: "xy" });
+
+  textBlock.text = "1234";
+  source.push({ type: "text_delta", contentIndex: 0, delta: "4", partial });
+  assert.deepEqual(((await reader.next()).value as AssistantMessageEvent & { partial: AssistantMessage }).partial.content[0], { type: "text", text: "1234" });
+
+  inPlaceArgs.code = `init_a${ZWSP}b`;
+  source.push({ type: "toolcall_delta", contentIndex: 1, delta: "\\", partial });
+  const mut1 = (await reader.next()).value as AssistantMessageEvent & { partial: AssistantMessage };
+  assert.deepEqual((mut1.partial.content[1] as typeof tool).arguments, { code: "init_ab", items: ["ok"] });
+
+  inPlaceArgs.code = `init_a${ZWSP}b\n`;
+  inPlaceArgs.items.push(`m${ZWSP}n`);
+  source.push({ type: "toolcall_delta", contentIndex: 1, delta: "n", partial });
+  const mut2 = (await reader.next()).value as AssistantMessageEvent & { partial: AssistantMessage };
+  assert.deepEqual((mut2.partial.content[1] as typeof tool).arguments, { code: "init_ab\n", items: ["ok", "mn"] });
+
+  inPlaceArgs.code = `a${ZWSP}`;
+  source.push({ type: "toolcall_delta", contentIndex: 1, delta: "\\", partial });
+  await reader.next();
+  inPlaceArgs.code = `a${ZWSP}\n`;
+  source.push({ type: "toolcall_delta", contentIndex: 1, delta: "n", partial });
+  const mut3 = (await reader.next()).value as AssistantMessageEvent & { partial: AssistantMessage };
+  assert.equal((mut3.partial.content[1] as typeof tool).arguments.code, `a${ZWSP}\n`);
+
+  const detachedTool = { ...tool, arguments: { code: `z${ZWSP}w`, items: [] } };
+  source.push({ type: "toolcall_end", contentIndex: 1, toolCall: detachedTool, partial });
+  const endEv = (await reader.next()).value as Extract<AssistantMessageEvent, { type: "toolcall_end" }>;
+  assert.equal((endEv.toolCall.arguments as { code: string }).code, "zw");
+
+  source.push({ type: "done", reason: "toolUse", message: partial });
+  await reader.next();
+  source.end();
+});

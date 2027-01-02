@@ -19,256 +19,262 @@ export interface BlockSplitResult {
   frozenEnd: number;
 }
 
-function classifyBlock(raw: string): StreamBlockKind {
-  let start = 0;
-  while (start < raw.length) {
-    const c = raw.charCodeAt(start);
-    if (c === 32 || c === 9 || c === 10 || c === 13) start += 1;
-    else break;
+const CARD_HEAD_Y = /<(?:card|app|ui|sketch)[\s>]|<diagram>/y;
+const FENCE_HEAD_Y = /(?:```|~~~)/y;
+const TABLE_HEAD_Y = /\|.+\|\s*\n\s*\|[\s:|-]+\|/y;
+const CUSTOM_OPEN_Y = /<(card|app|ui|sketch)(?=[\s>])|<diagram>/y;
+const NON_WS_RE = /\S/g;
+const SINGLE_WS_RE = /\s/;
+
+function firstNonWs(source: string, start: number, end: number): number {
+  for (let i = start; i < end; i += 1) {
+    const c = source.charCodeAt(i);
+
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    if (c < 128) return i;
+    NON_WS_RE.lastIndex = i;
+    const match = NON_WS_RE.exec(source);
+
+    return match && match.index < end ? match.index : end;
   }
-  if (start >= raw.length) return "markdown";
-  const first = raw.charCodeAt(start);
-  if (first === 60) {
-    const head = raw.slice(start, start + 12);
-    if (/^<(?:card|app|ui|sketch)[\s>]|^<diagram>/.test(head)) return "card";
-    return "markdown";
-  }
-  if (first === 96 || first === 126) {
-    if (start <= 3 || raw.lastIndexOf("\n", start - 1) >= start - 4) {
-      const head = raw.slice(start, start + 4);
-      if (head.startsWith("```") || head.startsWith("~~~")) return "code";
-    }
-    return "markdown";
-  }
-  if (first === 124) {
-    const nl1 = raw.indexOf("\n", start);
-    if (nl1 > start) {
-      const nl2 = raw.indexOf("\n", nl1 + 1);
-      const twoLines = raw.slice(start, nl2 < 0 ? raw.length : nl2);
-      if (/^\|.+\|\s*\n\s*\|[\s:|-]+\|/.test(twoLines)) return "table";
-    }
+
+  return end;
+}
+
+function hasNonWhitespace(source: string, start: number, end: number): boolean {
+  return firstNonWs(source, start, end) < end;
+}
+
+function classifyBlockAt(raw: string, leadOffset: number): StreamBlockKind {
+  const ch = raw.charCodeAt(leadOffset);
+
+  if (ch === 60) {
+    CARD_HEAD_Y.lastIndex = leadOffset;
+    if (CARD_HEAD_Y.test(raw)) return "card";
+  } else if (ch === 96 || ch === 126) {
+    FENCE_HEAD_Y.lastIndex = leadOffset;
+    if (FENCE_HEAD_Y.test(raw)) return "code";
+  } else if (ch === 124) {
+    TABLE_HEAD_Y.lastIndex = leadOffset;
+    if (TABLE_HEAD_Y.test(raw)) return "table";
   }
 
   return "markdown";
 }
 
 type Fence = { char: string; len: number };
-type ScanMode = "markdown" | "math" | Fence;
 
-const CUSTOM_BLOCK_OPEN = /^<(card|app|ui|sketch)(?=[\s>])|^<diagram>/;
+function isFenceOpenRange(source: string, start: number, end: number): Fence | null {
+  let p = start;
 
-function isFenceOpenLine(line: string): Fence | null {
-  const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+  while (p < end && p - start < 3 && source.charCodeAt(p) === 32) p += 1;
+  if (p >= end) return null;
+  const ch = source.charCodeAt(p);
 
-  if (!match) return null;
-  const token = match[1]!;
+  if (ch !== 96 && ch !== 126) return null;
+  const fenceStart = p;
 
-  if (token[0] === "`" && line.slice(match[0].length).includes("`")) return null;
+  while (p < end && source.charCodeAt(p) === ch) p += 1;
+  const len = p - fenceStart;
 
-  return { char: token[0]!, len: token.length };
-}
-
-function isFenceCloseLine(line: string, fence: Fence): boolean {
-  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line);
-
-  return Boolean(match && match[1]![0] === fence.char && match[1]!.length >= fence.len);
-}
-
-function countDoubleDollar(line: string): number {
-  let idx = line.indexOf("$$");
-  if (idx < 0) return 0;
-  let count = 0;
-  while (idx >= 0) {
-    count += 1;
-    idx = line.indexOf("$$", idx + 2);
+  if (len < 3) return null;
+  if (ch === 96) {
+    for (let k = p; k < end; k += 1) if (source.charCodeAt(k) === 96) return null;
   }
-  return count;
+
+  return { char: ch === 96 ? "`" : "~", len };
 }
 
-function hasNonWhitespaceRange(source: string, start: number, end: number): boolean {
-  for (let k = start; k < end; k += 1) {
+function isFenceCloseRange(source: string, start: number, end: number, fence: Fence): boolean {
+  let p = start;
+
+  while (p < end && p - start < 3 && source.charCodeAt(p) === 32) p += 1;
+  const want = fence.char === "`" ? 96 : 126;
+
+  if (p >= end || source.charCodeAt(p) !== want) return false;
+  const fenceStart = p;
+
+  while (p < end && source.charCodeAt(p) === want) p += 1;
+  if (p - fenceStart < fence.len) return false;
+  const limit = end > p && source.charCodeAt(end - 1) === 13 ? end - 1 : end;
+
+  for (let k = p; k < limit; k += 1) {
     const c = source.charCodeAt(k);
-    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) return true;
+
+    if (c !== 32 && c !== 9) return false;
   }
-  return false;
+
+  return true;
 }
 
-// WHY: inspect indentation after a blank line in O(indent) without slicing the remainder of source, returning "wait" if trailing spaces/tabs lack a deciding character yet.
-function checkAfterBlankLine(source: string, nextPos: number): "split" | "keep" | "wait" {
-  if (nextPos >= source.length) return "wait";
-  const first = source.charCodeAt(nextPos);
-  if (first !== 32 && first !== 9) return "split";
-  let k = nextPos + 1;
-  while (k < source.length) {
-    const c = source.charCodeAt(k);
-    if (c === 32 || c === 9) k += 1;
-    else break;
+function hasOddDoubleDollars(source: string, start: number, end: number): boolean {
+  let odd = false;
+
+  for (let k = start; k + 1 < end; k += 1) {
+    if (source.charCodeAt(k) === 36 && source.charCodeAt(k + 1) === 36) {
+      odd = !odd;
+      k += 1;
+    }
   }
-  if (k >= source.length) return "wait";
-  const next = source.charCodeAt(k);
-  return next === 10 || next === 13 ? "split" : "keep";
+
+  return odd;
 }
 
-function customBlockEnd(source: string, at: number, tag: string): number {
+function hasSamePrefix(a: string, b: string, len: number): boolean {
+  if (len === 0) return true;
+  if (a.length < len || b.length < len) return false;
+  for (let i = 0; i < len; i += 1) {
+    if (a.charCodeAt(i) !== b.charCodeAt(i)) return false;
+  }
+
+  return true;
+}
+
+function customBlockEnd(source: string, at: number, tag: string, searchFrom: number): { end: number; nextSearchFrom: number } {
   if (tag === "sketch") {
     const span = bareSketchesEnd(source, at);
 
-    return span.writing ? -1 : span.end;
+    return { end: span.writing ? -1 : span.end, nextSearchFrom: 0 };
   }
   const closeTag = `</${tag}>`;
-  const closeAt = source.indexOf(closeTag, at);
+  const from = Math.max(at, searchFrom);
+  const closeAt = source.indexOf(closeTag, from);
 
-  if (closeAt < 0) return -1;
+  if (closeAt < 0) {
+    return { end: -1, nextSearchFrom: Math.max(at, source.length - closeTag.length + 1) };
+  }
   const end = closeAt + closeTag.length;
-  if (tag !== "diagram") return end;
-  const span = diagramCitationEnd(source, end);
-  return span.writing ? -1 : span.end;
-}
 
-const RESUME_SEAM_LEN = 16;
+  if (tag !== "diagram") return { end, nextSearchFrom: 0 };
+  const span = diagramCitationEnd(source, end);
+
+  return span.writing ? { end: -1, nextSearchFrom: closeAt } : { end: span.end, nextSearchFrom: 0 };
+}
 
 export class IncrementalBlockFreezer {
   private frozenBlocks: StreamBlock[] = [];
   private frozenEnd = 0;
   private lastSource = "";
-  private scanCursor = 0;
-  private scanMode: ScanMode = "markdown";
-  private scanHead = "";
-  private scanSeam = "";
-  private tailRefChecked = 0;
+  private scanPos = 0;
+  private scanMode: "markdown" | "math" | Fence = "markdown";
+  private customCloseSearchFrom = 0;
   private tailHasRef = false;
+  private tailRefScanPos = 0;
 
   reset(): void {
     this.frozenBlocks = [];
     this.frozenEnd = 0;
     this.lastSource = "";
-    this.resetTailScan(0);
-  }
-
-  private resetTailScan(at: number): void {
-    this.scanCursor = at;
+    this.scanPos = 0;
     this.scanMode = "markdown";
-    this.scanHead = "";
-    this.scanSeam = "";
-    this.tailRefChecked = at;
+    this.customCloseSearchFrom = 0;
     this.tailHasRef = false;
-  }
-
-  private matchesFrozenPrefix(source: string): boolean {
-    if (this.frozenEnd === 0) return true;
-    if (source.length < this.frozenEnd) return false;
-    if (source === this.lastSource) return true;
-    const seamStart = Math.max(0, this.frozenEnd - RESUME_SEAM_LEN);
-    if (source.slice(seamStart, this.frozenEnd) !== this.lastSource.slice(seamStart, this.frozenEnd)) return false;
-    return source.startsWith(this.lastSource.slice(0, this.frozenEnd));
+    this.tailRefScanPos = 0;
   }
 
   update(source: string, final: boolean): BlockSplitResult {
-    if (!this.matchesFrozenPrefix(source)) {
-      let keep = 0;
+    const appended = source.length >= this.lastSource.length && source.slice(0, this.lastSource.length) === this.lastSource;
 
-      while (keep < this.frozenBlocks.length && source.startsWith(this.frozenBlocks[keep]!.raw, this.frozenBlocks[keep]!.start)) {
-        keep += 1;
+    if (!appended) {
+      if (!hasSamePrefix(source, this.lastSource, this.frozenEnd)) {
+        let keep = 0;
+
+        while (keep < this.frozenBlocks.length && source.startsWith(this.frozenBlocks[keep]!.raw, this.frozenBlocks[keep]!.start)) {
+          keep += 1;
+        }
+        this.frozenBlocks.length = keep;
+        this.frozenEnd = keep > 0 ? this.frozenBlocks[keep - 1]!.end : 0;
       }
-      this.frozenBlocks.length = keep;
-      this.frozenEnd = keep > 0 ? this.frozenBlocks[keep - 1]!.end : 0;
-      this.resetTailScan(this.frozenEnd);
-    } else if (
-      this.scanCursor > this.frozenEnd &&
-      (source.length < this.scanCursor ||
-        source.slice(this.frozenEnd, Math.min(this.scanCursor, this.frozenEnd + RESUME_SEAM_LEN)) !== this.scanHead ||
-        source.slice(Math.max(this.frozenEnd, this.scanCursor - RESUME_SEAM_LEN), this.scanCursor) !== this.scanSeam ||
-        (final && !source.startsWith(this.lastSource.slice(this.frozenEnd, this.scanCursor), this.frozenEnd)))
-    ) {
-      this.resetTailScan(this.frozenEnd);
+      this.scanPos = this.frozenEnd;
+      this.scanMode = "markdown";
+      this.customCloseSearchFrom = 0;
+      this.tailHasRef = false;
+      this.tailRefScanPos = this.frozenEnd;
     }
     this.lastSource = source;
 
-    for (const seg of this.scanNewBoundaries(source, final)) {
-      const raw = source.slice(seg.start, seg.end);
+    const segments = this.scanNewBoundaries(source);
 
-      if (!raw.trim()) {
+    if (segments.length > 0) {
+      for (const seg of segments) {
+        const first = firstNonWs(source, seg.start, seg.end);
+
+        if (first >= seg.end) { this.frozenEnd = seg.end; continue; }
+        const raw = source.slice(seg.start, seg.end);
+
+        this.frozenBlocks.push({
+          index: this.frozenBlocks.length,
+          kind: classifyBlockAt(raw, first - seg.start),
+          raw,
+          start: seg.start,
+          end: seg.end,
+          frozen: true,
+          hasRef: raw.includes("{="),
+        });
         this.frozenEnd = seg.end;
-        if (this.tailRefChecked < this.frozenEnd) {
-          this.tailRefChecked = this.frozenEnd;
-          this.tailHasRef = false;
-        }
-        continue;
       }
-      this.frozenBlocks.push({
-        index: this.frozenBlocks.length,
-        kind: classifyBlock(raw),
-        raw,
-        start: seg.start,
-        end: seg.end,
-        frozen: true,
-        hasRef: raw.includes("{="),
-      });
-      this.frozenEnd = seg.end;
-      this.tailRefChecked = this.frozenEnd;
       this.tailHasRef = false;
+      this.tailRefScanPos = this.frozenEnd;
     }
 
-    const blocks: StreamBlock[] = [...this.frozenBlocks];
+    const blocks: StreamBlock[] = this.frozenBlocks.slice();
+    const tailFirst = firstNonWs(source, this.frozenEnd, source.length);
 
-    if (hasNonWhitespaceRange(source, this.frozenEnd, source.length)) {
-      const tailRaw = source.slice(this.frozenEnd);
+    if (tailFirst < source.length) {
       if (!this.tailHasRef) {
-        const refFrom = Math.max(this.frozenEnd, this.tailRefChecked - 1);
+        const refFrom = Math.max(this.frozenEnd, this.tailRefScanPos - 1);
+
         if (source.indexOf("{=", refFrom) >= 0) this.tailHasRef = true;
-        this.tailRefChecked = source.length;
+        this.tailRefScanPos = source.length;
       }
-      const kind: StreamBlockKind = typeof this.scanMode === "object" && this.frozenEnd === this.scanBlockOrigin(source)
-        ? "code"
-        : classifyBlock(tailRaw);
+      const tailRaw = source.slice(this.frozenEnd);
+
       blocks.push({
         index: blocks.length,
-        kind,
+        kind: classifyBlockAt(tailRaw, tailFirst - this.frozenEnd),
         raw: tailRaw,
         start: this.frozenEnd,
         end: source.length,
         frozen: final,
         hasRef: this.tailHasRef,
       });
+
       if (final) {
         this.frozenBlocks = blocks;
         this.frozenEnd = source.length;
-        this.resetTailScan(source.length);
+        this.scanPos = source.length;
+        this.scanMode = "markdown";
+        this.customCloseSearchFrom = 0;
+        this.tailHasRef = false;
+        this.tailRefScanPos = source.length;
       }
     }
 
     return { blocks, frozenCount: this.frozenBlocks.length, frozenEnd: this.frozenEnd };
   }
 
-  private scanBlockOrigin(source: string): number {
-    let start = this.frozenEnd;
-    while (start < source.length) {
-      const c = source.charCodeAt(start);
-      if (c === 10 || c === 13) start += 1;
-      else break;
-    }
-    return start === this.frozenEnd ? this.frozenEnd : -1;
-  }
-
-  // WHY: resume scanning from the last settled line cursor instead of rescanning from frozenEnd on every delta, turning O(N^2) streaming code/prose scans into O(|delta|).
-  private scanNewBoundaries(source: string, final: boolean): Array<{ start: number; end: number }> {
+  private scanNewBoundaries(source: string): Array<{ start: number; end: number }> {
     const out: Array<{ start: number; end: number }> = [];
     let blockStart = this.frozenEnd;
-    let i = Math.max(blockStart, this.scanCursor);
-    let mode: ScanMode = i === blockStart ? "markdown" : this.scanMode;
+    let i = this.scanPos;
+    let mode = this.scanMode;
 
     while (i < source.length) {
       if (mode === "markdown" && source.charCodeAt(i) === 60) {
-        const head = source.slice(i, i + 10);
-        const tagMatch = CUSTOM_BLOCK_OPEN.exec(head);
+        CUSTOM_OPEN_Y.lastIndex = i;
+        const tagMatch = CUSTOM_OPEN_Y.exec(source);
 
         if (tagMatch) {
-          if (i > blockStart && hasNonWhitespaceRange(source, blockStart, i)) {
+          if (i > blockStart && hasNonWhitespace(source, blockStart, i)) {
             out.push({ start: blockStart, end: i });
             blockStart = i;
+            this.customCloseSearchFrom = 0;
           }
-          const endPos = customBlockEnd(source, tagMatch[1] === "sketch" ? i : i + tagMatch[0].length, tagMatch[1] ?? "diagram");
+          const tag = tagMatch[1] ?? "diagram";
+          const bodyAt = tagMatch[1] === "sketch" ? i : i + tagMatch[0].length;
+          const { end: endPos, nextSearchFrom } = customBlockEnd(source, bodyAt, tag, this.customCloseSearchFrom);
 
+          this.customCloseSearchFrom = nextSearchFrom;
           if (endPos < 0) break;
           out.push({ start: blockStart, end: endPos });
           blockStart = endPos;
@@ -280,11 +286,10 @@ export class IncrementalBlockFreezer {
       const nl = source.indexOf("\n", i);
 
       if (nl < 0) break;
-      const line = source.slice(i, nl);
       const nextPos = nl + 1;
 
       if (typeof mode === "object") {
-        if (isFenceCloseLine(line, mode)) {
+        if (isFenceCloseRange(source, i, nl, mode)) {
           mode = "markdown";
           out.push({ start: blockStart, end: nextPos });
           blockStart = nextPos;
@@ -293,7 +298,7 @@ export class IncrementalBlockFreezer {
         continue;
       }
       if (mode === "math") {
-        if (countDoubleDollar(line) % 2 === 1) {
+        if (hasOddDoubleDollars(source, i, nl)) {
           mode = "markdown";
           out.push({ start: blockStart, end: nextPos });
           blockStart = nextPos;
@@ -302,10 +307,10 @@ export class IncrementalBlockFreezer {
         continue;
       }
 
-      const opened = isFenceOpenLine(line);
+      const opened = isFenceOpenRange(source, i, nl);
 
       if (opened) {
-        if (i > blockStart && hasNonWhitespaceRange(source, blockStart, i)) {
+        if (i > blockStart && hasNonWhitespace(source, blockStart, i)) {
           out.push({ start: blockStart, end: i });
           blockStart = i;
         }
@@ -313,8 +318,8 @@ export class IncrementalBlockFreezer {
         i = nextPos;
         continue;
       }
-      if (countDoubleDollar(line) % 2 === 1) {
-        if (i > blockStart && hasNonWhitespaceRange(source, blockStart, i)) {
+      if (hasOddDoubleDollars(source, i, nl)) {
+        if (i > blockStart && hasNonWhitespace(source, blockStart, i)) {
           out.push({ start: blockStart, end: i });
           blockStart = i;
         }
@@ -322,10 +327,12 @@ export class IncrementalBlockFreezer {
         i = nextPos;
         continue;
       }
-      if (!hasNonWhitespaceRange(line, 0, line.length) && i > blockStart && hasNonWhitespaceRange(source, blockStart, i)) {
-        const decision = checkAfterBlankLine(source, nextPos);
-        if (decision === "wait" && !final) break;
-        if (decision === "split") {
+      if (!hasNonWhitespace(source, i, nl) && i > blockStart && hasNonWhitespace(source, blockStart, i)) {
+        let p = nextPos;
+
+        while (p < source.length && (source.charCodeAt(p) === 32 || source.charCodeAt(p) === 9)) p += 1;
+        if (p >= source.length) break;
+        if (p === nextPos || SINGLE_WS_RE.test(source[p]!)) {
           out.push({ start: blockStart, end: nextPos });
           blockStart = nextPos;
         }
@@ -333,10 +340,8 @@ export class IncrementalBlockFreezer {
       i = nextPos;
     }
 
-    this.scanCursor = Math.max(blockStart, i);
+    this.scanPos = i;
     this.scanMode = mode;
-    this.scanHead = source.slice(blockStart, Math.min(this.scanCursor, blockStart + RESUME_SEAM_LEN));
-    this.scanSeam = source.slice(Math.max(blockStart, this.scanCursor - RESUME_SEAM_LEN), this.scanCursor);
 
     return out;
   }

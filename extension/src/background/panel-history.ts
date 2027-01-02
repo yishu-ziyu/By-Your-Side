@@ -106,7 +106,25 @@ const JOINED_ANSWER_MAX = 16_000;
 
 const MAX_DELETED_DELIVERY_IDS = 500;
 
-const textEncoder = new TextEncoder();
+// WHY: computing UTF-8 byte counts directly from UTF-16 code units avoids allocating temporary Uint8Array buffers on every serialized history entry.
+function utf8ByteLength(str: string): number {
+  let bytes = str.length;
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) continue;
+    if (c < 0x800) {
+      bytes += 1;
+    } else {
+      bytes += 2;
+      if ((c & 0xfc00) === 0xd800 && i + 1 < str.length && (str.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i += 1;
+    }
+  }
+  return bytes;
+}
+
+function entrySerializedSize(entry: PanelHistoryEntry): number {
+  return utf8ByteLength(JSON.stringify(entry)) + 1;
+}
 
 // SAFETY: 确认卡上将要提交的内容（正文、逐栏清单、请求正文）不进历史条目；记录、清理旧档、恢复都只在这里去掉。
 function withoutFormData(item: PanelHistoryItem): PanelHistoryItem {
@@ -192,10 +210,20 @@ export function answerPiece(item: PanelHistoryItem): AnswerPiece | null {
   return { ...item.msg, event: item.msg.event };
 }
 
+interface CachedAnswerRun {
+  startSeq: number;
+  count: number;
+  merged: Array<{ entry: PanelHistoryEntry; size: number }>;
+}
+
 interface HistoryNode {
   entry: PanelHistoryEntry;
   prev: HistoryNode | null;
   next: HistoryNode | null;
+  serializedBytes?: number;
+  cachedUserContext?: PanelHistoryItem extends infer T ? (T extends { kind: "user"; context?: infer C } ? C : never) : never;
+  cachedThumbChars?: number;
+  cachedRun?: CachedAnswerRun;
   streamKey?: string;
   stoppedSketch?: boolean;
   usageKey?: string;
@@ -204,6 +232,40 @@ interface HistoryNode {
   deliveryKey?: string;
   confirmKey?: string;
   live?: PanelHistoryItem;
+}
+
+function userThumbChars(item: Extract<PanelHistoryItem, { kind: "user" }>): number {
+  let total = 0;
+  if (item.attachments) {
+    for (const att of item.attachments) {
+      if (att.type === "image" && att.thumbnail) total += att.thumbnail.length;
+    }
+  }
+  return total;
+}
+
+function nodeSerializedSize(node: HistoryNode): number {
+  const { item } = node.entry;
+  if (item.kind === "user") {
+    // WHY: background turn setup attaches item.context, updates context.pages[].status, and populates att.thumbnail asynchronously in place on user entries after initial flushHistory().
+    if (item.context?.pages?.length) {
+      node.serializedBytes = undefined;
+      return entrySerializedSize(node.entry);
+    }
+    const thumbChars = userThumbChars(item);
+    if (node.serializedBytes !== undefined && node.cachedUserContext === item.context && node.cachedThumbChars === thumbChars) {
+      return node.serializedBytes;
+    }
+    const size = entrySerializedSize(node.entry);
+    node.serializedBytes = size;
+    node.cachedUserContext = item.context;
+    node.cachedThumbChars = thumbChars;
+    return size;
+  }
+  if (node.serializedBytes !== undefined) return node.serializedBytes;
+  const size = entrySerializedSize(node.entry);
+  node.serializedBytes = size;
+  return size;
 }
 
 function addToIndex(map: Map<string, Set<HistoryNode>>, key: string, node: HistoryNode): void {
@@ -497,6 +559,7 @@ export class PanelHistory {
               } as any,
             },
           };
+          existingNode.serializedBytes = undefined;
         }
 
         return existing;
@@ -513,9 +576,12 @@ export class PanelHistory {
   }
 
   markUndelivered(seq: number, original: import("../../../shared/protocol.js").ClientMessage): void {
-    const entry = this.bySeq.get(seq)?.entry;
+    const node = this.bySeq.get(seq);
 
-    if (entry?.item.kind === "user") entry.item.undelivered = { original };
+    if (node?.entry.item.kind === "user") {
+      node.entry.item.undelivered = { original };
+      node.serializedBytes = undefined;
+    }
   }
 
   retryTarget(seq: number, text: string): { original: import("../../../shared/protocol.js").ClientMessage } | "delivered" | "gone" {
@@ -527,9 +593,12 @@ export class PanelHistory {
   }
 
   markDelivered(seq: number): void {
-    const entry = this.bySeq.get(seq)?.entry;
+    const node = this.bySeq.get(seq);
 
-    if (entry?.item.kind === "user") delete entry.item.undelivered;
+    if (node?.entry.item.kind === "user") {
+      delete node.entry.item.undelivered;
+      node.serializedBytes = undefined;
+    }
   }
 
   hasPersistable(): boolean {
@@ -582,7 +651,7 @@ export class PanelHistory {
 
     while (node && answerPiece(node.entry.item)) {
       const entry = node.entry;
-      const size = textEncoder.encode(JSON.stringify(entry)).length + 1;
+      const size = nodeSerializedSize(node);
 
       if (out.length > 0 && bytes + size > budgetBytes) return out.reverse();
       out.push(entry);
@@ -595,14 +664,14 @@ export class PanelHistory {
 
       if (!piece) {
         let entry = node.entry;
-        let size = textEncoder.encode(JSON.stringify(entry)).length + 1;
+        let size = nodeSerializedSize(node);
         const item=entry.item;
         // WHY: 宿主会话保有完整原文。侧栏窗口容纳不下正文时，仅为已核对过的锚点保留上下文。
         if (bytes+size>budgetBytes && item.kind==="server" && item.msg.type==="agent_event" && item.msg.event.kind==="answer_sources") {
           const indexed = windows ??= sourceWindows(this.since());
           const sources = item.msg.event.sources.flatMap(source => indexed.get(source) ?? []);
           entry={...entry,item:{...item,msg:{...item.msg,event:{kind:"answer_sources",sources}}}};
-          size=textEncoder.encode(JSON.stringify(entry)).length+1;
+          size=entrySerializedSize(entry);
           if (!sources.length || bytes+size>budgetBytes) { node=node.prev; continue; }
         }
         if (out.length > 0 && bytes + size > budgetBytes) break;
@@ -612,24 +681,38 @@ export class PanelHistory {
         continue;
       }
 
-      const run: PanelHistoryEntry[] = [node.entry];
+      const endNode = node;
+      let startSeq = node.entry.seq;
+      let count = 1;
       node = node.prev;
 
       while (node) {
         const prevPiece = answerPiece(node.entry.item);
 
         if (!prevPiece || prevPiece.sessionId !== piece.sessionId || prevPiece.runId !== piece.runId) break;
-        run.push(node.entry);
+        startSeq = node.entry.seq;
+        count += 1;
         node = node.prev;
       }
 
-      run.reverse();
-      const merged = mergeAnswerRun(run);
+      let cached = endNode.cachedRun;
+      if (!cached || cached.count !== count || cached.startSeq !== startSeq) {
+        const run: PanelHistoryEntry[] = [];
+        let cur: HistoryNode | null = endNode;
+        for (let k = 0; k < count; k += 1) {
+          run.push(cur!.entry);
+          cur = cur!.prev;
+        }
+        run.reverse();
+        const merged = mergeAnswerRun(run).map(entry => ({ entry, size: entrySerializedSize(entry) }));
+        cached = { startSeq, count, merged };
+        endNode.cachedRun = cached;
+      }
+
       let full = false;
 
-      for (let i = merged.length - 1; i >= 0; i -= 1) {
-        const entry = merged[i]!;
-        const size = textEncoder.encode(JSON.stringify(entry)).length + 1;
+      for (let i = cached.merged.length - 1; i >= 0; i -= 1) {
+        const { entry, size } = cached.merged[i]!;
 
         if (out.length > 0 && bytes + size > budgetBytes) {
           full = true;

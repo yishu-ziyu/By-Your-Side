@@ -708,3 +708,42 @@ for (const mode of ["bilingual", "translated"] as const) {
     assert.equal(wrap.textContent, "Article titleArticle description untouched sibling");
   });
 }
+
+test("长页面 (>64 段) 含大量短按钮侧栏时按视口挂标并在滚动后补标，且局部选中操作按钮空子节点仍准确拒译", async () => {
+  const sidebarItems = Array.from({ length: 40 }, (_, i) => h("li", {}, button(span(`Topic ${i}`), span("Note"))));
+  const sidebar = h("aside", {}, h("ul", {}, ...sidebarItems));
+  const nearParagraphs = Array.from({ length: 12 }, (_, i) => h("p", { id: `near-${i}`, rect: [0, i * 40, 600, 30] }, `Near viewport paragraph ${i} with prose.`));
+  const farParagraphs = Array.from({ length: 80 }, (_, i) => h("p", { id: `far-${i}`, rect: [0, 5_000 + i * 40, 600, 30] }, `Offscreen paragraph ${i} far below fold.`));
+  const guardedInner = h("span", { ...inline, id: "pay-inner" });
+  const guardedOuter = h("button", { type: "button", id: "pay-btn" }, "Pay $50 now", guardedInner);
+
+  installFakePage(h("body", {}, sidebar, h("main", {}, ...nearParagraphs, ...farParagraphs, guardedOuter)), { width: 1200, height: 800 });
+  Object.assign(globalThis, { __bysTranslation: undefined, __bysTranslationState: undefined });
+
+  await assert.rejects(
+    pageTranslation({ action: "begin", tabId: 1, scope: { url: location.href, targets: ["#pay-inner"] } }, "lead"),
+    /操作按钮/,
+  );
+
+  const begun = await pageTranslation({ action: "begin", tabId: 1, mode: "bilingual" }, "lead");
+  assert.equal(begun.remaining, 92, "40 个无时间戳短名侧栏按钮与付款按钮均应作为控件跳过，仅翻译 92 段正文");
+  assert.equal(begun.controls, 41);
+  assert.ok(nearParagraphs.every(p => p.querySelector('[data-bys-translation="pending"]') !== null), "视口附近段落应在 begin 立即挂上等待骨架");
+  assert.ok(farParagraphs.every(p => p.querySelector('[data-bys-translation="pending"]') === null), "远离视口数千像素的离屏段落不在 begin 提前插入数千个动画节点");
+
+  const firstBatch = await pageTranslation({ action: "collect", tabId: 1, document: begun.document, maxBlocks: 4 }, "lead");
+  assert.deepEqual(firstBatch.blocks.map(b => b.segments[0]!.text), nearParagraphs.slice(0, 4).map(p => p.childNodes[0]!.textContent));
+
+  // WHY: simulate scrolling down into the far section (bringing farParagraphs into near-viewport range) and verify rank & pending marks refresh.
+  for (let i = 0; i < farParagraphs.length; i++) farParagraphs[i]!.rect = [0, 100 + i * 40, 600, 30];
+  for (let i = 0; i < nearParagraphs.length; i++) nearParagraphs[i]!.rect = [0, -5_000 - i * 40, 600, 30];
+  Object.assign(globalThis, { scrollY: 5_000 });
+
+  const scrolledBatch = await pageTranslation({ action: "collect", tabId: 1, document: begun.document, maxBlocks: 4 }, "lead");
+  assert.deepEqual(scrolledBatch.blocks.map(b => b.segments[0]!.text), farParagraphs.slice(0, 4).map(p => p.textContent.trim()));
+  assert.ok(farParagraphs[0]!.querySelector('[data-bys-translation="pending"]') !== null, "滚动进入视口区域后自动补齐等待骨架");
+
+  await pageTranslation({ action: "restore", tabId: 1 }, "lead");
+  Object.assign(globalThis, { scrollY: 0 });
+  assert.equal(document.querySelectorAll("[data-bys-translation]").length, 0);
+});

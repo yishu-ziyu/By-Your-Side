@@ -64,10 +64,24 @@ const COLLAPSE_ROLES = new Set(["generic", "none", "presentation", "Ignored"]);
 
 const CONTENT_SCOPE_ROLES = new Set(["article", "main", "region", "blockquote"]);
 
-function clip(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
+const NEEDS_WS_COLLAPSE = /[^\S ]|  /;
+const ICON_QUICK = /[\uE000-\uF8FF]|[\uDB80-\uDBFF]/;
+const ICON_GLYPHS = /[\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/gu;
+const INDENTS = Array.from({ length: 64 }, (_, i) => "  ".repeat(i));
 
+function collapseWs(text: string): string {
+  const len = text.length;
+  if (len === 0) return "";
+  if (text.charCodeAt(0) !== 32 && text.charCodeAt(len - 1) !== 32 && !NEEDS_WS_COLLAPSE.test(text)) return text;
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function clipClean(oneLine: string, max: number): string {
   return oneLine.length > max ? `${oneLine.slice(0, max - 3)}...` : oneLine;
+}
+
+function clip(text: string, max: number): string {
+  return clipClean(collapseWs(text), max);
 }
 
 export function propValue(node: AxNodeLite, name: string): unknown {
@@ -76,9 +90,8 @@ export function propValue(node: AxNodeLite, name: string): unknown {
   return p?.value?.value;
 }
 
-const ICON_GLYPHS = /[\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/gu;
-
 export function withoutIconGlyphs(text: string): string {
+  if (!text || !ICON_QUICK.test(text)) return text;
   const cleaned = text.replace(ICON_GLYPHS, "");
 
   return cleaned.trim() || cleaned === text ? cleaned : "[图标]";
@@ -89,31 +102,70 @@ export function withEditors(nodes: readonly AxNodeLite[]): AxNodeLite[] {
   return nodes.map(node => node.role?.value === "generic" && propValue(node, "editable") === "richtext" && propValue(node, "focusable") === true ? { ...node, role: { value: "textbox" } } : node);
 }
 
-function describe(node: AxNodeLite, parent: AxNodeLite | undefined, inputs: ReadonlyMap<number, InputRangeReadout>, secret: ReadonlySet<number>, nameMax = MAX_NAME, textMax = MAX_LINE_TEXT): string | null {
-  const role = node.role?.value ?? "";
-
-  if (DROP_SUBTREE_ROLES.has(role)) return null;
-  const name = withoutIconGlyphs(String(node.name?.value ?? ""));
-  const full = name ? fullerText(name, [node.description?.value, role === "StaticText" ? parent?.description?.value : undefined]) : undefined;
-  const fullPart = full ? ` full=${JSON.stringify(clip(full, MAX_LINE_TEXT))}` : "";
-
-  if (role === "StaticText") {
-    return name ? `text: ${clip(name, textMax)}${fullPart}` : null;
+function appendNodeProperties(parts: string[], node: AxNodeLite, role: string): void {
+  const props = node.properties;
+  if (!props?.length) return;
+  let level: unknown, checked: unknown, selected: unknown, expanded: unknown;
+  let disabled: unknown, readonly: unknown, focused: unknown, required: unknown, url: unknown;
+  for (let i = 0; i < props.length; i++) {
+    const p = props[i]!;
+    const v = p.value?.value;
+    switch (p.name) {
+      case "level": if (level === undefined) level = v; break;
+      case "checked": if (checked === undefined) checked = v; break;
+      case "selected": if (selected === undefined) selected = v; break;
+      case "expanded": if (expanded === undefined) expanded = v; break;
+      case "disabled": if (disabled === undefined) disabled = v; break;
+      case "readonly": if (readonly === undefined) readonly = v; break;
+      case "focused": if (focused === undefined) focused = v; break;
+      case "required": if (required === undefined) required = v; break;
+      case "url": if (url === undefined) url = v; break;
+    }
   }
+  if (typeof level === "number") parts.push(`level=${level}`);
+  const pushFlag = (key: string, v: unknown) => {
+    if (v === true || typeof v === "string") parts.push(v === true ? key : `${key}=${JSON.stringify(String(v))}`);
+  };
+  pushFlag("checked", checked);
+  pushFlag("selected", selected);
+  pushFlag("expanded", expanded);
+  pushFlag("disabled", disabled);
+  pushFlag("readonly", readonly);
+  pushFlag("focused", focused);
+  pushFlag("required", required);
+  if ((role === "link" || role === "iframe") && typeof url === "string" && url) {
+    parts.push(`url=${clip(url, 120)}`);
+  }
+}
 
+function fullPartOf(oneLineName: string, desc1: string | undefined, desc2: string | undefined): string {
+  // WHY: 99.8% of AX nodes carry no description and are not ellipsis-truncated; gating avoids running fullerText regex normalization across every paragraph on the page.
+  if (!oneLineName || (!desc1 && !desc2) || (!oneLineName.endsWith("...") && !oneLineName.endsWith("…"))) return "";
+  const full = fullerText(oneLineName, [desc1, desc2]);
+  return full ? ` full=${JSON.stringify(clipClean(full, MAX_LINE_TEXT))}` : "";
+}
+
+function describeElement(
+  node: AxNodeLite,
+  role: string,
+  name: string,
+  oneLineName: string,
+  fullPart: string,
+  inputs: ReadonlyMap<number, InputRangeReadout>,
+  secret: ReadonlySet<number>,
+  nameMax: number,
+): string | null {
   if (COLLAPSE_ROLES.has(role)) return null;
-
   if (!name && !REF_ROLES.has(role) && !CONTENT_SCOPE_ROLES.has(role) && role !== "img" && role !== "iframe") {
     return null;
   }
-
   const parts: string[] = [role];
-
-  if (name) parts.push(`"${clip(name, nameMax)}"${fullPart}`);
+  if (name) parts.push(`"${clipClean(oneLineName, nameMax)}"${fullPart}`);
   const value = node.value?.value;
   const hasValue = value !== undefined && value !== null && value !== "";
-  const range = node.backendDOMNodeId === undefined ? undefined : inputs.get(node.backendDOMNodeId);
-  const hidden = node.backendDOMNodeId !== undefined && secret.has(node.backendDOMNodeId);
+  const bid = node.backendDOMNodeId;
+  const range = bid === undefined || !inputs.size ? undefined : inputs.get(bid);
+  const hidden = bid !== undefined && secret.size > 0 && secret.has(bid);
 
   if (hidden) { if (hasValue || range?.value) parts.push("value=<filled, hidden>"); }
   else if (hasValue) parts.push(`value=${JSON.stringify(clip(String(value), MAX_NAME))}`);
@@ -121,26 +173,9 @@ function describe(node: AxNodeLite, parent: AxNodeLite | undefined, inputs: Read
   if (range) {
     if (!hasValue && !hidden && range.value) parts.push(`value=${JSON.stringify(clip(range.value, MAX_NAME))}`);
     parts.push(rangeAttributes(range).trim());
-
     if (range.problem) parts.push(`invalid=${range.problem}`);
   }
-
-  const level = propValue(node, "level");
-
-  if (typeof level === "number") parts.push(`level=${level}`);
-
-  for (const key of ["checked", "selected", "expanded", "disabled", "readonly", "focused", "required"] as const) {
-    const v = propValue(node, key);
-
-    if (v === true || typeof v === "string") parts.push(v === true ? key : `${key}=${JSON.stringify(String(v))}`);
-  }
-
-  if (role === "link" || role === "iframe") {
-    const url = propValue(node, "url");
-
-    if (typeof url === "string" && url) parts.push(`url=${clip(url, 120)}`);
-  }
-
+  appendNodeProperties(parts, node, role);
   return parts.join(" ");
 }
 
@@ -208,12 +243,15 @@ export function axTreeToText(nodes: AxNodeLite[], budget: number = MAX_OUTPUT_CH
 }
 
 function axTreeLines(nodes: AxNodeLite[], inputs: ReadonlyMap<number, InputRangeReadout>, secret: ReadonlySet<number>, zeroSize: ReadonlyMap<number, boolean>, items: ReadonlyMap<number, ItemNote>): AxLine[] {
-  const byId = new Map<string, AxNodeLite>();
-
-  for (const n of nodes) byId.set(n.nodeId, n);
+  const index = getTreeIndex(nodes);
+  const { parentIdx, childOffsets, childTargets, flags } = index;
+  const hasZero = zeroSize.size > 0;
+  const hasSecret = secret.size > 0;
+  const hasItems = items.size > 0;
   const noted = new Set<number>();
   let noteChars = 0;
   const noteFor = (ref: number): string => {
+    if (!hasItems) return "";
     const found = items.get(ref);
 
     if (!found || noted.has(found.item)) return "";
@@ -225,21 +263,34 @@ function axTreeLines(nodes: AxNodeLite[], inputs: ReadonlyMap<number, InputRange
 
     return note;
   };
-  const textBelowSaysIt = (node: AxNodeLite, name: string): boolean => {
-    const todo = (node.childIds ?? []).flatMap(id => byId.get(id) ?? []);
+  const todo: number[] = [];
+  const textBelowSaysIt = (idx: number, name: string): boolean => {
+    todo.length = 0;
+    const s0 = childOffsets[idx]!, e0 = childOffsets[idx + 1]!;
+    for (let k = s0; k < e0; k++) {
+      const c = childTargets[k]!;
+      if ((flags[c]! & FLAG_INLINE) === 0) todo.push(c);
+    }
 
     for (let seen = 0; todo.length; seen++) {
       if (seen >= 200) return true;
-      const n = todo.pop()!;
+      const cIdx = todo.pop()!;
+      const n = nodes[cIdx]!;
 
-      if (!n.ignored && (n.role?.value ?? "") === "StaticText" && String(n.name?.value ?? "") && String(n.name?.value ?? "") !== name) return true;
+      if (!n.ignored && (n.role?.value ?? "") === "StaticText") {
+        const nm = String(n.name?.value ?? "");
+        if (nm && nm !== name) return true;
+      }
 
-      for (const id of n.childIds ?? []) { const child = byId.get(id); if (child) todo.push(child); }
+      const s = childOffsets[cIdx]!, e = childOffsets[cIdx + 1]!;
+      for (let k = s; k < e; k++) {
+        const c = childTargets[k]!;
+        if ((flags[c]! & FLAG_INLINE) === 0) todo.push(c);
+      }
     }
 
     return false;
   };
-  const roots = nodes.filter((n) => !n.parentId || !byId.has(n.parentId));
 
   const entries: AxLine[] = [];
   const spoken = new Map<string, number>();
@@ -251,74 +302,104 @@ function axTreeLines(nodes: AxNodeLite[], inputs: ReadonlyMap<number, InputRange
     if (next > 0) spoken.set(text, next); else spoken.delete(text);
   };
 
-  const walk = (node: AxNodeLite, depth: number, parentFlat = false, inField = false): void => {
+  const walk = (idx: number, depth: number, parentFlat = false, inField = false): void => {
+    if ((flags[idx]! & FLAG_DROP) !== 0) return;
+    const node = nodes[idx]!;
     const role = node.role?.value ?? "";
-
-    if (DROP_SUBTREE_ROLES.has(role)) return;
-    const zero = node.backendDOMNodeId === undefined ? undefined : zeroSize.get(node.backendDOMNodeId);
+    const backendId = node.backendDOMNodeId;
+    const zero = hasZero && backendId !== undefined ? zeroSize.get(backendId) : undefined;
     const flatSelf = zero !== undefined;
 
     if (node.ignored) {
-      for (const id of node.childIds ?? []) {
-        const child = byId.get(id);
-
-        if (child) walk(child, depth, flatSelf, inField);
+      const s = childOffsets[idx]!, e = childOffsets[idx + 1]!;
+      for (let k = s; k < e; k++) {
+        const c = childTargets[k]!;
+        if ((flags[c]! & FLAG_DROP) === 0) walk(c, depth, flatSelf, inField);
       }
 
       return;
     }
 
-    const name = withoutIconGlyphs(String(node.name?.value ?? ""));
+    const rawName = node.name?.value;
+    const name = rawName !== undefined && rawName !== "" ? withoutIconGlyphs(String(rawName)) : "";
     const flat = zero === false || (parentFlat && role === "StaticText");
-    const nameMax = FULL_NAME_ROLES.has(role) && name.length > MAX_NAME && !textBelowSaysIt(node, name) ? MAX_LINE_TEXT : MAX_NAME;
-    const shown = zero === false && (!name || role === "StaticText") ? null : describe(node, node.parentId ? byId.get(node.parentId) : undefined, inputs, secret, nameMax);
-    const described = shown !== null && flatSelf ? `${shown} zero-size` : shown;
-    const textPayload = role === "StaticText" ? name : null;
+    let described: string | null = null;
+    let expandedDescribed: string | undefined;
+
+    if (!(zero === false && (!name || role === "StaticText"))) {
+      const oneLineName = name ? collapseWs(name) : "";
+      const pIdx = parentIdx[idx]!;
+      const fullPart = fullPartOf(
+        oneLineName,
+        node.description?.value,
+        role === "StaticText" && pIdx >= 0 ? nodes[pIdx]!.description?.value : undefined,
+      );
+      if (role === "StaticText") {
+        if (name) {
+          const base = `text: ${clipClean(oneLineName, MAX_LINE_TEXT)}${fullPart}`;
+          described = flatSelf ? `${base} zero-size` : base;
+          if (name.length > MAX_LINE_TEXT) {
+            const exp = oneLineName.length > MAX_LINE_TEXT ? `text: ${clipClean(oneLineName, MAX_PARAGRAPH_TEXT)}${fullPart}` : base;
+            expandedDescribed = flatSelf ? `${exp} zero-size` : exp;
+          }
+        }
+      } else {
+        const nameMax = FULL_NAME_ROLES.has(role) && name.length > MAX_NAME && !textBelowSaysIt(idx, name) ? MAX_LINE_TEXT : MAX_NAME;
+        const shown = describeElement(node, role, name, oneLineName, fullPart, inputs, secret, nameMax);
+        described = shown !== null && flatSelf ? `${shown} zero-size` : shown;
+      }
+    }
+
     let childDepth = depth;
-    const words: string[] = [];
+    let spokenWord = "";
 
     if (described !== null) {
-      const backendId = node.backendDOMNodeId;
       const hasRef = backendId !== undefined && role !== "RootWebArea" && role !== "WebArea" && !flat;
-      const repeatedText = textPayload !== null && textPayload.length > 0 && (spoken.get(textPayload) ?? 0) > 0;
+      const repeatedText = role === "StaticText" && name.length > 0 && (spoken.get(name) ?? 0) > 0;
 
       if (!repeatedText) {
+        const indent = depth < 64 ? INDENTS[depth]! : "  ".repeat(depth);
         const prefix = hasRef ? `[ref=${backendId}] ` : "";
-        const line: AxLine = { text: `${"  ".repeat(depth)}${prefix}${described}${hasRef ? noteFor(backendId) : ""}`, interactive: hasRef, body: described, depth, inField };
+        const line: AxLine = { text: `${indent}${prefix}${described}${hasRef ? noteFor(backendId) : ""}`, interactive: hasRef, body: described, depth, inField };
 
         if (hasRef) line.ref = backendId;
-        if (role === "StaticText" && name.length > MAX_LINE_TEXT) {
-          const expanded = describe(node, node.parentId ? byId.get(node.parentId) : undefined, inputs, secret, nameMax, MAX_PARAGRAPH_TEXT);
-          if (expanded) line.expandedBody = flatSelf ? `${expanded} zero-size` : expanded;
-        }
+        if (expandedDescribed !== undefined) line.expandedBody = expandedDescribed;
         entries.push(line);
 
-        if (name) { say(name); words.push(name); }
+        if (name) { say(name); spokenWord = name; }
 
         childDepth = depth + 1;
       }
     }
 
-    const children = node.backendDOMNodeId !== undefined && secret.has(node.backendDOMNodeId) ? [] : node.childIds ?? [];
-
-    for (const id of children) {
-      const child = byId.get(id);
-
-      if (child) walk(child, childDepth, flatSelf, inField || FIELD_ROLES.has(role));
+    if (!(hasSecret && backendId !== undefined && secret.has(backendId))) {
+      const nextInField = inField || FIELD_ROLES.has(role);
+      const s = childOffsets[idx]!, e = childOffsets[idx + 1]!;
+      for (let k = s; k < e; k++) {
+        const c = childTargets[k]!;
+        if ((flags[c]! & FLAG_DROP) === 0) walk(c, childDepth, flatSelf, nextInField);
+      }
     }
 
-    for (const word of words) unsay(word);
+    if (spokenWord) unsay(spokenWord);
   };
 
-  for (const root of roots) walk(root, 0);
+  for (let i = 0; i < nodes.length; i++) {
+    if (parentIdx[i] === -1 && (flags[i]! & FLAG_DROP) === 0) walk(i, 0);
+  }
 
   return entries;
 }
 
 const CONTROL_ROLES = new Set(["button", "textbox", "searchbox", "combobox", "listbox", "option", "checkbox", "radio", "switch", "slider", "spinbutton", "tab", "menuitem", "menuitemcheckbox", "menuitemradio"]);
 
-const MAX_TWINS = 300;
+// WHY: with CSR indexing and O(1) control-skip memoization, 500–2000 repeated cards scan in single-digit ms; lifting the old 300-twin cliff preserves item disambiguation notes on large PRs and multi-card listings.
+const MAX_TWINS = 2_000;
 const MAX_ITEM_NODES = 500;
+const FLAG_DROP = 1;
+const FLAG_INLINE = 2;
+const FLAG_CONTROL = 4;
+const FLAG_STATIC_TEXT = 8;
 
 export interface RepeatedItems {
   byRef: Map<number, { item: number; from: number }>;
@@ -331,9 +412,9 @@ function isControlOrEditable(node: AxNodeLite, role: string): boolean {
 
 function ownStaticText(node: AxNodeLite, zeroSize: ReadonlyMap<number, boolean>): string {
   if ((node.role?.value ?? "") !== "StaticText" || node.ignored) return "";
-  if (node.backendDOMNodeId !== undefined && zeroSize.get(node.backendDOMNodeId) === false) return "";
+  if (zeroSize.size > 0 && node.backendDOMNodeId !== undefined && zeroSize.get(node.backendDOMNodeId) === false) return "";
 
-  return String(node.name?.value ?? "").replace(/\s+/g, " ").trim();
+  return collapseWs(String(node.name?.value ?? ""));
 }
 
 function scanItem(byId: ReadonlyMap<string, AxNodeLite>, item: AxNodeLite, skip: AxNodeLite | undefined, zeroSize: ReadonlyMap<number, boolean>): string | null {
@@ -358,8 +439,15 @@ function scanItem(byId: ReadonlyMap<string, AxNodeLite>, item: AxNodeLite, skip:
 
 interface TreeIndex {
   nodes: readonly AxNodeLite[];
+  nodeCount: number;
+  firstNode: AxNodeLite | undefined;
+  lastNode: AxNodeLite | undefined;
   byId: Map<string, number>;
   parentIdx: Int32Array;
+  childOffsets: Int32Array;
+  childTargets: Int32Array;
+  inlineKids: Uint16Array;
+  flags: Uint8Array;
   tin: Int32Array;
   tout: Int32Array;
   depth: Int32Array;
@@ -368,26 +456,77 @@ interface TreeIndex {
   hasCycleOrDag: boolean;
 }
 
+const treeIndexCache = new WeakMap<readonly AxNodeLite[], TreeIndex>();
+
+function getTreeIndex(nodes: readonly AxNodeLite[]): TreeIndex {
+  const cached = treeIndexCache.get(nodes);
+  if (cached && cached.nodeCount === nodes.length && cached.firstNode === nodes[0] && cached.lastNode === nodes[nodes.length - 1]) {
+    return cached;
+  }
+  const built = buildTreeIndex(nodes);
+  treeIndexCache.set(nodes, built);
+  return built;
+}
+
 function buildTreeIndex(nodes: readonly AxNodeLite[]): TreeIndex {
   const n = nodes.length;
   const byId = new Map<string, number>();
+  const flags = new Uint8Array(n);
+  let totalKids = 0;
 
-  for (let i = 0; i < n; i++) byId.set(nodes[i]!.nodeId, i);
+  for (let i = 0; i < n; i++) {
+    const nd = nodes[i]!;
+    byId.set(nd.nodeId, i);
+    const role = nd.role?.value ?? "";
+    if (role === "InlineTextBox" && !(nd.childIds?.length)) {
+      flags[i] = FLAG_DROP | FLAG_INLINE;
+      continue;
+    }
+    totalKids += nd.childIds?.length ?? 0;
+    let f = 0;
+    if (DROP_SUBTREE_ROLES.has(role)) f |= FLAG_DROP;
+    if (role === "StaticText") {
+      if (!nd.ignored) f |= FLAG_STATIC_TEXT;
+    } else if (isControlOrEditable(nd, role)) {
+      f |= FLAG_CONTROL;
+    }
+    flags[i] = f;
+  }
   const parentIdx = new Int32Array(n).fill(-1);
+  const childOffsets = new Int32Array(n + 1);
+  const childTargets = new Int32Array(totalKids);
+  const inlineKids = new Uint16Array(n);
   const tin = new Int32Array(n).fill(-1);
   const tout = new Int32Array(n);
   const depth = new Int32Array(n);
   const tinToIdx = new Int32Array(n);
 
+  let edgePos = 0;
   for (let i = 0; i < n; i++) {
-    const pid = nodes[i]!.parentId;
+    childOffsets[i] = edgePos;
+    if ((flags[i]! & FLAG_INLINE) !== 0) continue;
+    const nd = nodes[i]!;
+    const pid = nd.parentId;
 
     if (pid !== undefined) {
       const p = byId.get(pid);
 
       if (p !== undefined) parentIdx[i] = p;
     }
+
+    const kids = nd.childIds;
+    if (kids) {
+      let inlines = 0;
+      for (let k = 0; k < kids.length; k++) {
+        const c = byId.get(kids[k]!);
+        if (c === undefined) continue;
+        if ((flags[c]! & FLAG_INLINE) !== 0) { inlines++; continue; }
+        childTargets[edgePos++] = c;
+      }
+      if (inlines > 0) inlineKids[i] = inlines > 0xffff ? 0xffff : inlines;
+    }
   }
+  childOffsets[n] = edgePos;
 
   let hasCycleOrDag = false;
   let timer = 0;
@@ -395,7 +534,7 @@ function buildTreeIndex(nodes: readonly AxNodeLite[]): TreeIndex {
   const stackDepth: number[] = [];
 
   for (let i = n - 1; i >= 0; i--) {
-    if (parentIdx[i] === -1) { stackNode.push(i); stackDepth.push(0); }
+    if (parentIdx[i] === -1 && (flags[i]! & FLAG_INLINE) === 0) { stackNode.push(i); stackDepth.push(0); }
   }
 
   while (stackNode.length) {
@@ -409,22 +548,22 @@ function buildTreeIndex(nodes: readonly AxNodeLite[]): TreeIndex {
     tinToIdx[timer++] = raw;
     depth[raw] = d;
     stackNode.push(~raw);
-    const kids = nodes[raw]!.childIds;
-
-    if (kids) {
-      for (let i = kids.length - 1; i >= 0; i--) {
-        const c = byId.get(kids[i]!);
-
-        if (c !== undefined) { stackNode.push(c); stackDepth.push(d + 1); }
-      }
+    const s = childOffsets[raw]!, e = childOffsets[raw + 1]!;
+    for (let k = e - 1; k >= s; k--) {
+      stackNode.push(childTargets[k]!);
+      stackDepth.push(d + 1);
     }
   }
 
-  return { nodes, byId, parentIdx, tin, tout, depth, tinToIdx, tinCount: timer, hasCycleOrDag };
+  return {
+    nodes, nodeCount: n, firstNode: nodes[0], lastNode: nodes[n - 1],
+    byId, parentIdx, childOffsets, childTargets, inlineKids, flags,
+    tin, tout, depth, tinToIdx, tinCount: timer, hasCycleOrDag,
+  };
 }
 
 function createFastScanner(index: TreeIndex, zeroSize: ReadonlyMap<number, boolean>): (itemIdx: number, skipIdx: number) => string | null {
-  const { nodes, byId, tin, tout, hasCycleOrDag } = index;
+  const { nodes, childOffsets, childTargets, inlineKids, flags, tin, tout, hasCycleOrDag } = index;
 
   if (hasCycleOrDag) {
     const byIdNode = new Map<string, AxNodeLite>();
@@ -435,8 +574,24 @@ function createFastScanner(index: TreeIndex, zeroSize: ReadonlyMap<number, boole
   }
 
   const n = nodes.length;
+  const hasZero = zeroSize.size > 0;
+  const ownCache = new Array<string | undefined>(n);
+  const ownAt = (idx: number): string => {
+    if ((flags[idx]! & FLAG_STATIC_TEXT) === 0) return "";
+    let cached = ownCache[idx];
+    if (cached !== undefined) return cached;
+    const nd = nodes[idx]!;
+    cached = hasZero && nd.backendDOMNodeId !== undefined && zeroSize.get(nd.backendDOMNodeId) === false
+      ? ""
+      : collapseWs(String(nd.name?.value ?? ""));
+    ownCache[idx] = cached;
+    return cached;
+  };
+
   const subCount = new Int32Array(n);
   const subBest = new Array<string>(n);
+  const rootVerdict = new Int8Array(n);
+  const rootBest = new Array<string>(n);
   const frame: number[] = [];
 
   const subScan = (startIdx: number): void => {
@@ -448,43 +603,42 @@ function createFastScanner(index: TreeIndex, zeroSize: ReadonlyMap<number, boole
 
       if (raw < 0) {
         const idx = ~raw;
-        const node = nodes[idx]!;
-        let count = 1;
-        let best = ownStaticText(node, zeroSize);
-        const kids = node.childIds;
+        let count = 1 + inlineKids[idx]!;
+        let best = count > MAX_ITEM_NODES ? "" : ownAt(idx);
+        const s = childOffsets[idx]!, e = childOffsets[idx + 1]!;
 
-        if (kids) {
-          for (let i = kids.length - 1; i >= 0; i--) {
-            const c = byId.get(kids[i]!);
+        for (let k = e - 1; k >= s && count <= MAX_ITEM_NODES; k--) {
+          const c = childTargets[k]!;
+          count += subCount[c]!;
 
-            if (c === undefined) continue;
-            count += subCount[c]!;
+          if (count > MAX_ITEM_NODES) { count = MAX_ITEM_NODES + 1; best = ""; break; }
+          const cb = subBest[c]!;
 
-            if (count > MAX_ITEM_NODES) { count = MAX_ITEM_NODES + 1; best = ""; break; }
-            const cb = subBest[c]!;
-
-            if (cb.length > best.length) best = cb;
-          }
+          if (cb.length > best.length) best = cb;
         }
 
-        subCount[idx] = count;
+        subCount[idx] = count > MAX_ITEM_NODES ? MAX_ITEM_NODES + 1 : count;
         subBest[idx] = best;
         continue;
       }
 
       if (subCount[raw] !== 0) continue;
-      const node = nodes[raw]!;
 
-      if (isControlOrEditable(node, node.role?.value ?? "")) { subCount[raw] = 1; subBest[raw] = ""; continue; }
-      const kids = node.childIds;
+      if ((flags[raw]! & (FLAG_CONTROL | FLAG_INLINE)) !== 0) { subCount[raw] = 1; subBest[raw] = ""; continue; }
+      const s = childOffsets[raw]!, e = childOffsets[raw + 1]!;
 
-      if (!kids || kids.length === 0) { subCount[raw] = 1; subBest[raw] = ownStaticText(node, zeroSize); continue; }
+      if (s === e) {
+        const leafCount = 1 + inlineKids[raw]!;
+        subCount[raw] = leafCount > MAX_ITEM_NODES ? MAX_ITEM_NODES + 1 : leafCount;
+        subBest[raw] = leafCount > MAX_ITEM_NODES ? "" : ownAt(raw);
+        continue;
+      }
       frame.push(~raw);
 
-      for (let i = 0; i < kids.length; i++) {
-        const c = byId.get(kids[i]!);
+      for (let k = s; k < e; k++) {
+        const c = childTargets[k]!;
 
-        if (c !== undefined && subCount[c] === 0) frame.push(c);
+        if (subCount[c] === 0) frame.push(c);
       }
     }
   };
@@ -495,32 +649,40 @@ function createFastScanner(index: TreeIndex, zeroSize: ReadonlyMap<number, boole
     const rt = tin[itemIdx]!;
 
     if (rt === -1) return "";
+    // WHY: subScan already treats any non-root control/editable subtree as { count: 1, best: "" }, so skipping a descendant control is identical to an unskipped root scan and can hit the O(1) rootBest cache.
+    const effectiveSkip = skipIdx >= 0 && skipIdx !== itemIdx && (flags[skipIdx]! & FLAG_CONTROL) !== 0 ? -1 : skipIdx;
     const re = tout[itemIdx]!;
-    const st = skipIdx >= 0 ? tin[skipIdx]! : -1;
+    const st = effectiveSkip >= 0 ? tin[effectiveSkip]! : -1;
     const skipInside = st >= rt && st < re;
 
     if (!skipInside) {
-      const item = nodes[itemIdx]!;
-      let count = 1;
-      let best = ownStaticText(item, zeroSize);
-      const kids = item.childIds;
+      if (rootVerdict[itemIdx] !== 0) return rootVerdict[itemIdx] === 1 ? rootBest[itemIdx]! : null;
+      if ((flags[itemIdx]! & FLAG_CONTROL) === 0) {
+        if (subCount[itemIdx] === 0) subScan(itemIdx);
+        if (subCount[itemIdx]! > MAX_ITEM_NODES) { rootVerdict[itemIdx] = -1; return null; }
+        rootVerdict[itemIdx] = 1;
+        rootBest[itemIdx] = subBest[itemIdx]!;
+        return subBest[itemIdx]!;
+      }
+      let count = 1 + inlineKids[itemIdx]!;
+      if (count > MAX_ITEM_NODES) { rootVerdict[itemIdx] = -1; return null; }
+      let best = ownAt(itemIdx);
+      const s = childOffsets[itemIdx]!, e = childOffsets[itemIdx + 1]!;
 
-      if (kids) {
-        for (let i = kids.length - 1; i >= 0; i--) {
-          const c = byId.get(kids[i]!);
+      for (let k = e - 1; k >= s; k--) {
+        const c = childTargets[k]!;
 
-          if (c === undefined) continue;
+        if (subCount[c] === 0) subScan(c);
+        count += subCount[c]!;
 
-          if (subCount[c] === 0) subScan(c);
-          count += subCount[c]!;
+        if (count > MAX_ITEM_NODES) { rootVerdict[itemIdx] = -1; return null; }
+        const cb = subBest[c]!;
 
-          if (count > MAX_ITEM_NODES) return null;
-          const cb = subBest[c]!;
-
-          if (cb.length > best.length) best = cb;
-        }
+        if (cb.length > best.length) best = cb;
       }
 
+      rootVerdict[itemIdx] = 1;
+      rootBest[itemIdx] = best;
       return best;
     }
 
@@ -532,7 +694,7 @@ function createFastScanner(index: TreeIndex, zeroSize: ReadonlyMap<number, boole
     while (todo.length) {
       const idx = todo.pop()!;
 
-      if (idx === skipIdx) {
+      if (idx === effectiveSkip) {
         count += 1;
 
         if (count > MAX_ITEM_NODES) return null;
@@ -554,24 +716,17 @@ function createFastScanner(index: TreeIndex, zeroSize: ReadonlyMap<number, boole
         }
       }
 
-      const node = nodes[idx]!;
-      count += 1;
+      count += 1 + inlineKids[idx]!;
 
       if (count > MAX_ITEM_NODES) return null;
 
-      if (idx !== itemIdx && isControlOrEditable(node, node.role?.value ?? "")) continue;
-      const words = ownStaticText(node, zeroSize);
+      if (idx !== itemIdx && (flags[idx]! & FLAG_CONTROL) !== 0) continue;
+      const words = ownAt(idx);
 
       if (words.length > best.length) best = words;
-      const kids = node.childIds;
+      const s = childOffsets[idx]!, e = childOffsets[idx + 1]!;
 
-      if (kids) {
-        for (let i = 0; i < kids.length; i++) {
-          const c = byId.get(kids[i]!);
-
-          if (c !== undefined) todo.push(c);
-        }
-      }
+      for (let k = s; k < e; k++) todo.push(childTargets[k]!);
     }
 
     return best;
@@ -595,13 +750,13 @@ function hasOtherInRange(sorted: readonly number[], lo: number, hi: number, excl
 }
 
 export function repeatedItems(nodes: readonly AxNodeLite[], zeroSize: ReadonlyMap<number, boolean> = new Map()): RepeatedItems {
-  const index = buildTreeIndex(nodes);
+  const index = getTreeIndex(nodes);
 
   return computeRepeatedItems(index, createFastScanner(index, zeroSize));
 }
 
 export function repeatedItemsAndTexts(nodes: readonly AxNodeLite[], zeroSize: ReadonlyMap<number, boolean> = new Map()): { found: RepeatedItems; items: Map<number, ItemNote> } {
-  const index = buildTreeIndex(nodes);
+  const index = getTreeIndex(nodes);
   const scan = createFastScanner(index, zeroSize);
   const found = computeRepeatedItems(index, scan);
 
@@ -609,7 +764,7 @@ export function repeatedItemsAndTexts(nodes: readonly AxNodeLite[], zeroSize: Re
 }
 
 function computeRepeatedItems(index: TreeIndex, scan: (itemIdx: number, skipIdx: number) => string | null): RepeatedItems {
-  const { nodes, byId, parentIdx, tin: order, depth } = index;
+  const { nodes, childOffsets, childTargets, parentIdx, tin: order, depth } = index;
   const groups = new Map<string, number[]>();
 
   for (let i = 0; i < nodes.length; i++) {
@@ -693,16 +848,12 @@ function computeRepeatedItems(index: TreeIndex, scan: (itemIdx: number, skipIdx:
       const atIdx = m.chain[k], viaIdx = m.chain[k - 1];
 
       if (atIdx === undefined) return false;
-      const kids = nodes[atIdx]!.childIds;
+      const s = childOffsets[atIdx]!, e = childOffsets[atIdx + 1]!;
 
-      if (!kids) return false;
+      for (let k2 = s; k2 < e; k2++) {
+        const c = childTargets[k2]!;
 
-      for (let i = 0; i < kids.length; i++) {
-        const c = byId.get(kids[i]!);
-
-        if (c === undefined || c === viaIdx) continue;
-
-        if (scan(c, -1)) return true;
+        if (c !== viaIdx && scan(c, -1)) return true;
       }
 
       return false;
@@ -781,7 +932,7 @@ interface ItemNote {
 
 function computeItemTexts(index: TreeIndex, scan: (itemIdx: number, skipIdx: number) => string | null, found: RepeatedItems): Map<number, ItemNote> {
   if (!found.byRef.size) return new Map();
-  const { nodes, byId, parentIdx, tin, tout, tinToIdx, tinCount, hasCycleOrDag } = index;
+  const { nodes, childOffsets, childTargets, flags, parentIdx, tin, tout, tinToIdx, tinCount, hasCycleOrDag } = index;
   const byBackend = new Map<number, number>();
 
   for (let i = 0; i < nodes.length; i++) {
@@ -812,7 +963,9 @@ function computeItemTexts(index: TreeIndex, scan: (itemIdx: number, skipIdx: num
 
   if (!hasCycleOrDag) {
     for (let t = 0; t < tinCount; t++) {
-      const n = nodes[tinToIdx[t]!]!;
+      const idx = tinToIdx[t]!;
+      if ((flags[idx]! & FLAG_CONTROL) === 0) continue;
+      const n = nodes[idx]!;
 
       if (n.ignored) continue;
       const role = n.role?.value ?? "";
@@ -863,9 +1016,8 @@ function computeItemTexts(index: TreeIndex, scan: (itemIdx: number, skipIdx: num
           const cur = nodes[curIdx]!;
 
           if (curIdx !== controlIdx && !cur.ignored && `${cur.role?.value ?? ""}\u0000${String(cur.name?.value ?? "").trim()}` === key) { hasTwin = true; break; }
-          const kids = cur.childIds;
-
-          if (kids) for (let k = 0; k < kids.length; k++) { const c = byId.get(kids[k]!); if (c !== undefined) todo.push(c); }
+          const s = childOffsets[curIdx]!, e = childOffsets[curIdx + 1]!;
+          for (let k = s; k < e; k++) todo.push(childTargets[k]!);
         }
       }
 

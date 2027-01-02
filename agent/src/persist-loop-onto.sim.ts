@@ -952,3 +952,37 @@ test("一次回复里的几个动作：有改动网页的就按先后做，只�
   assert.ok(!(await run(["fill", "click"])).includes("click"), "停下以后没有再点");
   loop.dispose();
 });
+
+test("onViewChange 增量尾部切片与 emitUnsent 非前缀改写重置行为一致", async () => {
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const streamSimple = () => {
+    const stream = createAssistantMessageEventStream();
+    const partial: AssistantMessage = {
+      role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), stopReason: "stop",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: "text", text: "草稿前缀" }],
+    };
+    queueMicrotask(() => {
+      stream.push({ type: "start", partial });
+      stream.push({ type: "text_delta", contentIndex: 0, delta: "草稿前缀", partial });
+      const finalMsg: AssistantMessage = { ...partial, content: [{ type: "text", text: "完全改写后的终稿" }] };
+      stream.push({ type: "done", reason: "stop", message: finalMsg });
+      stream.end();
+    });
+    return stream;
+  };
+  const loop = await DurableAgentLoop.open({
+    models: makeModels(model, streamSimple), model, tools: [],
+    systemPrompt: "sys", appendPrompt: () => [], cwd: "/", extensionFactories: [],
+    openStorage: async () => new MemoryStorage(),
+  });
+  const deltas: string[] = [];
+  loop.subscribe(event => {
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+      deltas.push(event.assistantMessageEvent.delta);
+    }
+  });
+  await loop.prompt("测试非前缀终稿替换");
+  loop.dispose();
+  assert.equal(deltas.at(-1), "完全改写后的终稿");
+});

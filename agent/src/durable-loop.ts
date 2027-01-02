@@ -836,30 +836,34 @@ export class DurableAgentLoop implements AgentLoop {
   }
 
   private async onViewChange(before: ConversationView, after: ConversationView): Promise<void> {
-    const was = (before.docs["pi.live"] ?? {}) as LiveState;
-    const now = (after.docs["pi.live"] ?? {}) as LiveState;
+    const was = (before.docs["pi.live"] ?? EMPTY_LIVE) as LiveState;
+    const now = (after.docs["pi.live"] ?? EMPTY_LIVE) as LiveState;
     const lastEntry = after.entries.at(-1);
     const added = !lastEntry || lastEntry.id <= this.lastSeenEntryId
       ? NO_ENTRIES
       : entriesAddedAfter(after.entries, this.lastSeenEntryId);
     if (added.length) {
-      this.lastSeenEntryId = added.at(-1)!.id;
+      this.lastSeenEntryId = lastEntry!.id;
       this.recordToolArgs(added);
     }
     this.onLiveProgress(was, now);
-    if (added.length || (was.tools?.length ?? 0) > 0 || (now.tools?.length ?? 0) > 0) {
+    if (added.length > 0 || (was.tools?.length ?? 0) > 0 || (now.tools?.length ?? 0) > 0) {
       await this.onEntriesAndTools(was, now, added);
     }
-    await this.onRunTransition(was, now);
+    const transition = this.onRunTransition(was, now);
+    if (transition !== undefined) await transition;
   }
 
   private onLiveProgress(was: LiveState, now: LiveState): void {
-    const wasTools = was.tools;
+    const slotsBefore = was.tools;
     const slots = now.tools;
-    const slotsBefore = slots?.length && wasTools?.length ? new Map(wasTools.map(slot => [slot.callId, slot])) : null;
-    if (slots?.length) {
-      for (const slot of slots) {
-        if (slot.status === "running" && slotsBefore?.get(slot.callId)?.status !== "running") {
+    const beforeByCallId = slots && slots.length > 0 && slotsBefore && slotsBefore.length > 8
+      ? new Map(slotsBefore.map(slot => [slot.callId, slot]))
+      : undefined;
+    if (slots && slots.length > 0) {
+      for (let i = 0; i < slots.length; i += 1) {
+        const slot = slots[i]!;
+        if (slot.status === "running" && findToolSlot(slotsBefore, beforeByCallId, slot.callId)?.status !== "running") {
           this.emit({ type: "tool_execution_start", toolCallId: slot.callId, toolName: slot.name, args: this.toolCallArgs.get(slot.callId) ?? {} });
         }
       }
@@ -875,9 +879,10 @@ export class DurableAgentLoop implements AgentLoop {
       this.emitUnsent(partial);
       this.emitToolCallDeltas(partialBefore, partial);
     }
-    if (slots?.length && slotsBefore) {
-      for (const slot of slots) {
-        const previous = slotsBefore.get(slot.callId);
+    if (slots && slots.length > 0 && slotsBefore && slotsBefore.length > 0) {
+      for (let i = 0; i < slots.length; i += 1) {
+        const slot = slots[i]!;
+        const previous = findToolSlot(slotsBefore, beforeByCallId, slot.callId);
         if (slot.status === "running" && previous?.status === "running" && slot.details !== previous.details) {
           this.emit({ type: "tool_execution_update", toolCallId: slot.callId, toolName: slot.name, args: {}, partialResult: { details: slot.details ?? null } });
         }
@@ -893,7 +898,9 @@ export class DurableAgentLoop implements AgentLoop {
   }
 
   private emitToolCallDeltas(before: AssistantMessage | undefined, after: AssistantMessage): void {
-    for (const [index, block] of after.content.entries()) {
+    const content = after.content;
+    for (let index = 0; index < content.length; index += 1) {
+      const block = content[index]!;
       if (block.type !== "toolCall") continue;
       if (before?.content[index] === block) continue;
       this.emit({ type: "message_update", message: after, assistantMessageEvent: { type: "toolcall_delta", contentIndex: index, delta: "", partial: after } });
@@ -928,7 +935,7 @@ export class DurableAgentLoop implements AgentLoop {
     for (const end of toolEnds) if (end.entry === undefined) this.onToolEnd(end.toolCallId, end.toolName, undefined);
   }
 
-  private async onRunTransition(was: LiveState, now: LiveState): Promise<void> {
+  private onRunTransition(was: LiveState, now: LiveState): Promise<void> | undefined {
     const runBefore = was.run;
     const run = now.run;
     const sameRun = run !== undefined && runBefore !== undefined
@@ -938,15 +945,41 @@ export class DurableAgentLoop implements AgentLoop {
       if (message) this.emit({ type: "turn_end", message, toolResults: [] });
     }
     if (runBefore !== undefined && !sameRun) {
-      if (now.runFailure?.reason === "aborted") this.runAborted = true;
-      this.repeat = { call: "", count: 0 };
-      this.toolCallArgs.clear();
-      await this.onRunEnd();
+      return this.finishRunAndContinueTransition(was, now, runBefore, run, sameRun);
     }
-    const compactionsBefore = was.compactions ?? [];
-    for (const compaction of now.compactions ?? []) {
-      if (!compactionsBefore.some(item => item.taskId === compaction.taskId)) {
-        this.emit({ type: "compaction_start", reason: compaction.trigger === "overflow" ? "overflow" : compaction.trigger === "manual" ? "manual" : "threshold" });
+    this.completeRunTransition(was, now, runBefore, run, sameRun);
+    return undefined;
+  }
+
+  private async finishRunAndContinueTransition(
+    was: LiveState,
+    now: LiveState,
+    runBefore: LiveState["run"],
+    run: LiveState["run"],
+    sameRun: boolean,
+  ): Promise<void> {
+    if (now.runFailure?.reason === "aborted") this.runAborted = true;
+    this.repeat = { call: "", count: 0 };
+    this.toolCallArgs.clear();
+    await this.onRunEnd();
+    this.completeRunTransition(was, now, runBefore, run, sameRun);
+  }
+
+  private completeRunTransition(
+    was: LiveState,
+    now: LiveState,
+    runBefore: LiveState["run"],
+    run: LiveState["run"],
+    sameRun: boolean,
+  ): void {
+    const compactions = now.compactions;
+    if (compactions && compactions.length > 0) {
+      const compactionsBefore = was.compactions ?? [];
+      for (let i = 0; i < compactions.length; i += 1) {
+        const compaction = compactions[i]!;
+        if (!compactionsBefore.some(item => item.taskId === compaction.taskId)) {
+          this.emit({ type: "compaction_start", reason: compaction.trigger === "overflow" ? "overflow" : compaction.trigger === "manual" ? "manual" : "threshold" });
+        }
       }
     }
     if (run !== undefined && !sameRun) {
@@ -979,8 +1012,8 @@ export class DurableAgentLoop implements AgentLoop {
       else if (block.type === "thinking") thinking = thinking === "" ? block.thinking : thinking + block.thinking;
     }
     if (text === this.streamedText && thinking === this.streamedThinking) return;
-    const textDelta = text === this.streamedText ? "" : (text.length >= this.streamedText.length && text.startsWith(this.streamedText) ? text.slice(this.streamedText.length) : text);
-    const thinkingDelta = thinking === this.streamedThinking ? "" : (thinking.length >= this.streamedThinking.length && thinking.startsWith(this.streamedThinking) ? thinking.slice(this.streamedThinking.length) : thinking);
+    const textDelta = unsentDelta(text, this.streamedText);
+    const thinkingDelta = unsentDelta(thinking, this.streamedThinking);
     this.streamedText = text;
     this.streamedThinking = thinking;
     if (thinkingDelta) this.emit({ type: "message_update", message, assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: thinkingDelta, partial: message } });
@@ -1155,28 +1188,74 @@ function forModel(messages: readonly Message[]): Message[] {
   });
 }
 
-function collectToolEnds(was: LiveState, now: LiveState, added: readonly EntryRecord[]): Array<{ toolCallId: string; toolName: string; entry: EntryRecord | undefined }> {
-  const slotsBefore = new Map((was.tools ?? []).map(slot => [slot.callId, slot]));
-  const slots = now.tools ?? [];
-  const ends: Array<{ toolCallId: string; toolName: string; entry: EntryRecord | undefined }> = [];
+type LiveToolSlot = NonNullable<LiveState["tools"]>[number];
+type ToolEndRecord = { toolCallId: string; toolName: string; entry: EntryRecord | undefined };
+
+const EMPTY_LIVE: LiveState = {};
+const NO_TOOL_ENDS: readonly ToolEndRecord[] = [];
+
+function findToolSlot(
+  slots: readonly LiveToolSlot[] | undefined,
+  byCallId: ReadonlyMap<string, LiveToolSlot> | undefined,
+  callId: string,
+): LiveToolSlot | undefined {
+  if (!slots || slots.length === 0) return undefined;
+  if (byCallId) return byCallId.get(callId);
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i]!;
+    if (slot.callId === callId) return slot;
+  }
+  return undefined;
+}
+
+function unsentDelta(next: string, prev: string): string {
+  if (next === prev) return "";
+  if (prev.length === 0) return next;
+  // WHY: V8 String.prototype.startsWith 在未拍平的深层 ConsString 上逐字符遍历树节点呈立方级退化；先 slice 触发单次原地拍平再等值比对，同时完整保留非前缀改写时的整段重发行为。
+  return next.length > prev.length && next.slice(0, prev.length) === prev ? next.slice(prev.length) : next;
+}
+
+function collectToolEnds(was: LiveState, now: LiveState, added: readonly EntryRecord[]): readonly ToolEndRecord[] {
+  const beforeList = was.tools;
+  const slots = now.tools;
+  if ((!beforeList || beforeList.length === 0) && (!slots || slots.length === 0)) return NO_TOOL_ENDS;
+  if (beforeList === slots && beforeList !== undefined) {
+    let anyDoneWithoutBefore = false;
+    for (let i = 0; i < beforeList.length; i += 1) {
+      if (beforeList[i]!.status === "done") { anyDoneWithoutBefore = true; break; }
+    }
+    if (!anyDoneWithoutBefore) return NO_TOOL_ENDS;
+  }
+  const beforeByCallId = beforeList && beforeList.length > 8 ? new Map(beforeList.map(slot => [slot.callId, slot])) : undefined;
+  const nowByCallId = slots && slots.length > 8 ? new Map(slots.map(slot => [slot.callId, slot])) : undefined;
+  let ends: ToolEndRecord[] | null = null;
   const resultOf = (callId: string) => added.find(entry => {
     const message = entry.model?.[0];
     return message?.role === "toolResult" && message.toolCallId === callId;
   });
   const pushEnd = (callId: string, name: string, entryId: number | undefined) => {
     const entry = entryId === undefined ? resultOf(callId) : added.find(candidate => candidate.id === entryId) ?? resultOf(callId);
+    ends ??= [];
     ends.push({ toolCallId: callId, toolName: name, entry });
   };
-  for (const previous of slotsBefore.values()) {
-    if (previous.status === "done") continue;
-    const slot = slots.find(candidate => candidate.callId === previous.callId);
-    if (slot?.status === "done") pushEnd(previous.callId, previous.name, slot.entry);
-    else if (slot === undefined) pushEnd(previous.callId, previous.name, undefined);
+  if (beforeList) {
+    for (let i = 0; i < beforeList.length; i += 1) {
+      const previous = beforeList[i]!;
+      if (previous.status === "done") continue;
+      const slot = findToolSlot(slots, nowByCallId, previous.callId);
+      if (slot?.status === "done") pushEnd(previous.callId, previous.name, slot.entry);
+      else if (slot === undefined) pushEnd(previous.callId, previous.name, undefined);
+    }
   }
-  for (const slot of slots) {
-    if (slot.status === "done" && !slotsBefore.has(slot.callId)) pushEnd(slot.callId, slot.name, slot.entry);
+  if (slots) {
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      if (slot.status === "done" && findToolSlot(beforeList, beforeByCallId, slot.callId) === undefined) {
+        pushEnd(slot.callId, slot.name, slot.entry);
+      }
+    }
   }
-  return ends;
+  return ends ?? NO_TOOL_ENDS;
 }
 
 function withStream(models: Models, streamSimple: Models["streamSimple"], current: () => Model<Api> | undefined): Models {

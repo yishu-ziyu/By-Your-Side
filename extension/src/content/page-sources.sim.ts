@@ -175,3 +175,18 @@ test("同一网址更换前台区域后，旧引用不可复用，短语和数�
   assert.ok(ps.findPhraseSource("新版报告", "", "新版报告"));
   assert.ok(ps.findUniqueSource("23,456.7元", ["新版报告"]));
 });
+
+test("findPhraseSource O(M) 码点步进在 NFKC 连字、全角、NFD 组合音标、半角浊点与 emoji 边界上精确定位原文", async () => {
+  const complexPre = h(
+    "pre",
+    {},
+    `前缀🚀  cafe\u0301 — ﬁnal ﬀlow ｶﾞｲﾄﾞ “ＡＢＣ１２３”\u200b\u00ad   目标锚点：ﬁnished cafe\u0301 ｶﾞｲﾄﾞ “ＸＹＺ”   尾部文字`,
+  );
+  installPageSourcesEnv(h("body", {}, complexPre));
+  Object.assign(globalThis, { location: { href: "https://report.example/nfkc-boundaries" } });
+  const ps = await import("./page-sources.js");
+
+  const hit = ps.findPhraseSource('目标锚点：finished café ガイド "XYZ"', "ABC123", "目标锚点：finished");
+  assert.ok(hit);
+  assert.equal(hit.text, "目标锚点：ﬁnished cafe\u0301 ｶﾞｲﾄﾞ “ＸＹＺ”");
+});

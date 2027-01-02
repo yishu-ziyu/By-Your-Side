@@ -127,7 +127,8 @@ async function resolveTranslationTargets(
 
 const runInPage = async (tabId: number, command: TranslationCommand, resolvedTargets?: ResolvedTranslationTarget[]) => {
   const where = {injectImmediately: true, target: {tabId}, world: 'ISOLATED'} as const;
-  if (command.action !== 'restore' && command.action !== 'settle') await chrome.scripting.executeScript({...where, func: originalWordsInPage});
+  // WHY: originalWordsInPage installs a document-lifetime singleton on globalThis.__bysTranslation; re-injecting it on every collect/apply batch doubles cross-process executeScript IPC calls.
+  if (command.action === 'begin' || command.action === 'peek') await chrome.scripting.executeScript({...where, func: originalWordsInPage});
   const args: [TranslationCommand, string] | [TranslationCommand, string, ResolvedTranslationTarget[]] = resolvedTargets
     ? [command, GUARDED_LABEL, resolvedTargets]
     : [command, GUARDED_LABEL];

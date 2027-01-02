@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { assistantReply } from "../../scripts/acceptance/fixtures/agent-session.js";
 import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { checkGoal } from "./goal-check.js";
+import { checkGoal, newReadIndex, readWords, staleReads } from "./goal-check.js";
 import type { SideCallHost } from "./side-judgment.js";
 
 const model = {
@@ -218,4 +218,33 @@ test("连续改口超过八次时，首轮限制和最后一条修正仍同时�
   await checkGoal(host, model, {...baseInput,goal,lastReply:"已修改草稿"}, AbortSignal.timeout(2000));
   assert.match(sent,/只保留草稿，不得提交/);
   assert.match(sent,/此次人数改为12/);
+});
+
+test("staleReads 单趟后向扫描与 readWords 纯 ASCII/Unicode 词对索引保持精确对称语义", () => {
+  const obs = [
+    { id: 1, tool: "page_at_start", text: "init" },
+    { id: 2, tool: "page_read", text: "partial leaf" },
+    { id: 3, tool: "page_read", text: "RootWebArea tree" },
+    { id: 4, tool: "click", text: "clicked" },
+    { id: 5, tool: "snapshot", text: "before second click" },
+    { id: 6, tool: "fill", text: "filled" },
+    { id: 7, tool: "snapshot", text: "fresh after fill" },
+  ];
+  const stale = staleReads(obs);
+  assert.deepEqual([...stale].map(item => item.id), [1, 3, 5]);
+  assert.equal(staleReads([{ tool: "snapshot", text: "only read" }]).size, 0);
+
+  const asciiIdx = newReadIndex();
+  readWords("Dr. Jean-Luc O'Connor and X met Alice   Smith, ha ha!", asciiIdx);
+  for (const pair of ["dr jean-luc", "jean-luc dr", "jean-luc o'connor", "o'connor jean-luc", "alice smith", "smith alice", "ha ha"]) {
+    assert.ok(asciiIdx.pairs.has(pair), `missing ${pair}`);
+  }
+  assert.equal([...asciiIdx.pairs].some(p => p.split(" ").includes("x")), false);
+
+  const unicodeIdx = newReadIndex();
+  readWords("Jose\u0301 O’Connor met Chloe\u0308 Martin", unicodeIdx);
+  assert.ok(unicodeIdx.pairs.has("jose o'connor"));
+  assert.ok(unicodeIdx.pairs.has("o'connor jose"));
+  assert.ok(unicodeIdx.pairs.has("chloe martin"));
+  assert.ok(unicodeIdx.pairs.has("martin chloe"));
 });

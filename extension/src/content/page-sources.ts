@@ -455,48 +455,104 @@ function foldPhrase(text: string): string {
 }
 
 const MAX_PHRASE_PAGE_CHARS = 1_000_000;
+// WHY: only code points whose NFKD starts with a combining mark, Hangul V/T/compat Jamo, halfwidth dakuten, or Thai/Lao sara am can canonically compose with a preceding starter and alter prefix foldPhrase length.
+const MAY_COMBINE_PREV_RE = /[\p{M}\u0e33\u0eb3\u1160-\u11ff\u3131-\u318e\ud7b0-\ud7ff\uff9e-\uffdc]/u;
+const BMP_FOLD_MEMO = new Int8Array(65_536).fill(-1);
 
 type FoldedSpan = { node: Text; start: number; end: number };
 
-function codePointBoundaries(data: string): number[] {
-  const out = [0];
+interface FoldCursor {
+  raw: number;
+  folded: number;
+  clusterStart: number;
+  clusterBase: number;
+}
 
-  for (let i = 0; i < data.length; ) {
-    i += (data.charCodeAt(i) & 0xfc00) === 0xd800 && i + 1 < data.length && (data.charCodeAt(i + 1) & 0xfc00) === 0xdc00 ? 2 : 1;
-    out.push(i);
+function bmpFoldEntry(c: number): number {
+  let memo = BMP_FOLD_MEMO[c]!;
+  if (memo !== -1) return memo;
+  const ch = String.fromCharCode(c);
+  memo = c >= 0x0300 && MAY_COMBINE_PREV_RE.test(ch) ? -2 : foldPhrase(ch).length;
+  BMP_FOLD_MEMO[c] = memo;
+  return memo;
+}
+
+function advanceFoldCursor(data: string, cursor: FoldCursor): void {
+  const i = cursor.raw;
+  const c = data.charCodeAt(i);
+
+  if (c < 0x80 || (c >= 0x4e00 && c <= 0x9fff) || c === 0x3001 || c === 0x3002) {
+    cursor.clusterStart = i;
+    cursor.clusterBase = cursor.folded;
+    if (!(c <= 0x20 && (c === 0x20 || (c >= 0x09 && c <= 0x0d)))) cursor.folded += 1;
+    cursor.raw = i + 1;
+    return;
   }
 
-  return out;
+  const isPair = (c & 0xfc00) === 0xd800 && i + 1 < data.length && (data.charCodeAt(i + 1) & 0xfc00) === 0xdc00;
+  if (!isPair) {
+    const memo = bmpFoldEntry(c);
+    if (memo >= 0) {
+      cursor.clusterStart = i;
+      cursor.clusterBase = cursor.folded;
+      cursor.folded += memo;
+    } else {
+      cursor.folded = cursor.clusterBase + foldPhrase(data.slice(cursor.clusterStart, i + 1)).length;
+    }
+    cursor.raw = i + 1;
+    return;
+  }
+
+  const next = i + 2;
+  const cp = data.slice(i, next);
+  if (MAY_COMBINE_PREV_RE.test(cp)) {
+    cursor.folded = cursor.clusterBase + foldPhrase(data.slice(cursor.clusterStart, next)).length;
+  } else {
+    cursor.clusterStart = i;
+    cursor.clusterBase = cursor.folded;
+    cursor.folded += foldPhrase(cp).length;
+  }
+  cursor.raw = next;
+}
+
+function seekRawStart(data: string, target: number, cursor: FoldCursor): number {
+  let best = cursor.raw;
+  while (cursor.raw < data.length) {
+    const prevRaw = cursor.raw;
+    const prevFolded = cursor.folded;
+    const prevClusterStart = cursor.clusterStart;
+    const prevClusterBase = cursor.clusterBase;
+    advanceFoldCursor(data, cursor);
+    if (cursor.folded <= target) {
+      best = cursor.raw;
+    } else {
+      cursor.raw = prevRaw;
+      cursor.folded = prevFolded;
+      cursor.clusterStart = prevClusterStart;
+      cursor.clusterBase = prevClusterBase;
+      break;
+    }
+  }
+  return best;
+}
+
+function seekRawEnd(data: string, targetExclusive: number, cursor: FoldCursor): number {
+  if (cursor.folded >= targetExclusive) return cursor.raw;
+  while (cursor.raw < data.length) {
+    advanceFoldCursor(data, cursor);
+    if (cursor.folded >= targetExclusive) return cursor.raw;
+  }
+  return data.length;
 }
 
 function rawStartForFolded(data: string, target: number): number {
-  const pts = codePointBoundaries(data);
-  let lo = 0;
-  let hi = pts.length - 1;
-
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-
-    if (foldPhrase(data.slice(0, pts[mid]!)).length <= target) lo = mid;
-    else hi = mid - 1;
-  }
-
-  return pts[lo]!;
+  if (target < 0) return 0;
+  return seekRawStart(data, target, { raw: 0, folded: 0, clusterStart: 0, clusterBase: 0 });
 }
 
 function rawEndForFolded(data: string, targetExclusive: number): number {
-  const pts = codePointBoundaries(data);
-  let lo = 0;
-  let hi = pts.length - 1;
-
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-
-    if (foldPhrase(data.slice(0, pts[mid]!)).length < targetExclusive) lo = mid + 1;
-    else hi = mid;
-  }
-
-  return pts[lo]!;
+  if (targetExclusive <= 0) return 0;
+  return seekRawEnd(data, targetExclusive, { raw: 0, folded: 0, clusterStart: 0, clusterBase: 0 });
 }
 
 function neighborRawChar(spans: readonly FoldedSpan[], spanIndex: number, offset: number, dir: -1 | 1): string {
@@ -603,31 +659,42 @@ export function findPhraseSource(query: string, before: string, near: string): P
   const context = foldPhrase(near);
   const lead = foldPhrase(before);
   const candidates: PhraseCandidate[] = [];
+  const rawOffsets = new Map<number, { fromIdx: number; toIdx: number; rawStart: number; rawEnd: number }>();
 
   for (let start = page.indexOf(needle); start >= 0; start = page.indexOf(needle, start + 1)) {
     const fromIdx = spanIndexAt(spans, start);
     const toIdx = spanIndexAt(spans, start + needle.length - 1);
     const from = spans[fromIdx]!;
     const to = spans[toIdx]!;
-    const rawStart = rawStartForFolded(from.node.data, start - from.start);
-    const rawEnd = rawEndForFolded(to.node.data, start + needle.length - to.start);
+    let rawStart: number;
+    let rawEnd: number;
+    if (fromIdx === toIdx) {
+      const cursor: FoldCursor = { raw: 0, folded: 0, clusterStart: 0, clusterBase: 0 };
+      rawStart = seekRawStart(from.node.data, start - from.start, cursor);
+      rawEnd = seekRawEnd(from.node.data, start + needle.length - from.start, cursor);
+    } else {
+      rawStart = rawStartForFolded(from.node.data, start - from.start);
+      rawEnd = rawEndForFolded(to.node.data, start + needle.length - to.start);
+    }
     const charBefore = neighborRawChar(spans, fromIdx, rawStart, -1);
     const charAfter = neighborRawChar(spans, toIdx, rawEnd, 1);
 
     if (isWordBoundarySplit(needle, charBefore, charAfter)) continue;
     const extraContextScore = scorePhraseCandidate(page, start, needle, lead, context);
     candidates.push({ start, extraContextScore });
+    rawOffsets.set(start, { fromIdx, toIdx, rawStart, rawEnd });
   }
 
   const hasProvidedContext = lead.length > 0 || context.length > needle.length;
   const best = selectDisambiguatedPhrase(candidates, needle.length, hasProvidedContext);
 
   if (best === null) return null;
-  const from = spans[spanIndexAt(spans, best)]!;
-  const to = spans[spanIndexAt(spans, best + needle.length - 1)]!;
+  const resolved = rawOffsets.get(best);
+  const from = resolved ? spans[resolved.fromIdx]! : spans[spanIndexAt(spans, best)]!;
+  const to = resolved ? spans[resolved.toIdx]! : spans[spanIndexAt(spans, best + needle.length - 1)]!;
   const range = document.createRange();
-  range.setStart(from.node, rawStartForFolded(from.node.data, best - from.start));
-  range.setEnd(to.node, rawEndForFolded(to.node.data, best + needle.length - to.start));
+  range.setStart(from.node, resolved ? resolved.rawStart : rawStartForFolded(from.node.data, best - from.start));
+  range.setEnd(to.node, resolved ? resolved.rawEnd : rawEndForFolded(to.node.data, best + needle.length - to.start));
 
   return foldPhrase(range.toString()) === needle ? registerSelection(range) : null;
 }
