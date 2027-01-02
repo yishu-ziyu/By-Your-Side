@@ -464,6 +464,7 @@ installDemonstrations(async tabId => {
 let connectionSnapshot: [ConnState, string?] = ["connecting"];
 
 let helloSnapshot: Extract<ServerMessage, {type:"hello_ok"}> | null = null;
+let pendingPanelModelSelection: string | null = null;
 
 const HISTORY_PREFIX = "history:";
 
@@ -758,8 +759,11 @@ const transport = new Uplink({
 
    if (msg.type === "model_info") {
      latestModelInfo.set(cid, msg);
-     if (msg.model && helloSnapshot) {
-       helloSnapshot = { ...helloSnapshot, model: msg.model, ...(msg.models?.length ? { models: msg.models } : {}) };
+     if (msg.model && msg.model === pendingPanelModelSelection) {
+       pendingPanelModelSelection = null;
+       if (helloSnapshot) {
+         helloSnapshot = { ...helloSnapshot, model: msg.model, ...(msg.models?.length ? { models: msg.models } : {}) };
+       }
      }
    }
 
@@ -814,7 +818,10 @@ const pagePoint = installPagePoint({
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes[INPROC_CONFIG_KEY]?.newValue && pagePoint.awaitingModel()) transport.wake();
+  if (area !== "local" || !(INPROC_CONFIG_KEY in changes)) return;
+  const cfg = modelConfig(changes[INPROC_CONFIG_KEY]?.newValue);
+  if (cfg && helloSnapshot) helloSnapshot = { ...helloSnapshot, model: `${cfg.provider}/${cfg.modelId}` };
+  if (cfg && pagePoint.awaitingModel()) transport.wake();
 });
 
 const connector = installConnector({
@@ -1006,6 +1013,7 @@ function canOpenPanelController(targetId: string, selectedAtReceipt: string, rou
     return Boolean(routed.blank || !conversationSummariesLoaded || summaryById.has(targetId) || knownStoredHistoryIds.has(targetId));
   }
   if (routed.kind === "client" && (routed.msg?.type === "set_model" || routed.msg?.type === "set_thinking")) {
+    if (routed.msg.type === "set_model") pendingPanelModelSelection = routed.msg.model;
     return targetId === selectedAtReceipt || summaryById.has(targetId);
   }
   return false;
