@@ -44,8 +44,9 @@ export function citationEvidence(text: string, sources?: ReadonlyMap<string, Ans
 }
 
 const PREFIX_LEN = 12;
-const REBUILD_DELTA_THRESHOLD = 16;
-const CITE_CACHE_LIMIT = 512;
+const WM_MAX_SHIFT = PREFIX_LEN - 1;
+const WM_MASK = 0xffff;
+const WM_TABLE_SIZE = 65_536;
 const CITE_DELTA_TRIGGER_RE = /[>`~]/;
 const CITE_CLOSE_OR_FENCE_RE = /<\/cite>|\/>|<\/(?:card|diagram|app|ui)>|[`~]/;
 const NON_PLAIN_PROSE_RE = /[`~]|<(?:card|app|ui|sketch)[\s>]|(?:^|\n)<diagram>/;
@@ -58,10 +59,6 @@ interface CandidateNeedle {
 interface CandidateEntry {
   source: AnswerSource;
   needles: readonly string[];
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 class ArchivedSources extends Map<string, AnswerSource> {
@@ -98,14 +95,17 @@ export class AnswerSources {
   private readonly pending = new Map<string, AnswerSource>();
   private readonly persisted = new Set<string>();
   private candidatesChars = 0;
-  private prefixIndex = new Map<string, CandidateNeedle[]>();
-  private prefixRegex: RegExp | null = null;
   private shortNeedles: CandidateNeedle[] = [];
-  private unindexedNeedles: CandidateNeedle[] = [];
+  private indexedNeedles: CandidateNeedle[] = [];
+  private wmShift: Uint8Array | null = null;
+  private wmShift0: Uint8Array | null = null;
+  private wmHeads: Int32Array | null = null;
+  private wmNext: Int32Array | null = null;
+  private wmSig: Int32Array | null = null;
+  private wmTail: Int32Array | null = null;
+  private wmCursor: Int32Array | null = null;
   private minNeedleLen = Infinity;
   private indexDirty = false;
-  private citeCache = new Map<string, AnswerSource | null>();
-  private citeCacheVersion = -1;
   private lastCitedText = '';
   private lastCitedVersion = -1;
   private lastCitedResult: AnswerSource[] = [];
@@ -117,6 +117,55 @@ export class AnswerSources {
   set archive(lookup: (id: string) => AnswerSource | undefined) {
     this.records.archive = lookup;
     this.records.version += 1;
+  }
+
+  private ensureWmTables(minCapacity: number): void {
+    if (!this.wmShift) {
+      this.wmShift = new Uint8Array(WM_TABLE_SIZE).fill(WM_MAX_SHIFT);
+      this.wmShift0 = new Uint8Array(WM_TABLE_SIZE).fill(WM_MAX_SHIFT);
+      this.wmHeads = new Int32Array(WM_TABLE_SIZE).fill(-1);
+    }
+    const cur = this.wmNext?.length ?? 0;
+    if (cur >= minCapacity) return;
+    let cap = Math.max(64, cur * 2);
+    while (cap < minCapacity) cap *= 2;
+    const next = new Int32Array(cap);
+    const sig = new Int32Array(cap);
+    const tail = new Int32Array(cap);
+    const cursor = new Int32Array(cap);
+    if (cur > 0) {
+      next.set(this.wmNext!);
+      sig.set(this.wmSig!);
+      tail.set(this.wmTail!);
+    }
+    this.wmNext = next;
+    this.wmSig = sig;
+    this.wmTail = tail;
+    this.wmCursor = cursor;
+  }
+
+  // WHY: Wu-Manber 2-gram shift and spread-offset bucket tables allow O(1) incremental needle insertion and sublinear O(|text|/skip) scanning without compiling multi-hundred-branch alternation RegExps.
+  private insertIndexedNeedle(item: CandidateNeedle): void {
+    const idx = this.indexedNeedles.length;
+    this.ensureWmTables(idx + 1);
+    this.indexedNeedles.push(item);
+    const p = item.needle;
+    const shift = this.wmShift!;
+    const shift0 = this.wmShift0!;
+    const heads = this.wmHeads!;
+    for (let k = 0; k < 10; k += 1) {
+      const h = ((p.charCodeAt(k) * 40503) ^ p.charCodeAt(k + 1)) & WM_MASK;
+      const step = 10 - k;
+      if (step < shift[h]!) shift[h] = step;
+      if (step < shift0[h]!) shift0[h] = step;
+    }
+    const hEnd = ((p.charCodeAt(10) * 40503) ^ p.charCodeAt(11)) & WM_MASK;
+    shift[hEnd] = 0;
+    const bucket = (hEnd ^ (p.charCodeAt(0) * 257) ^ (p.charCodeAt(5) * 17)) & WM_MASK;
+    this.wmSig![idx] = (p.charCodeAt(1) << 16) | p.charCodeAt(8);
+    this.wmTail![idx] = (p.charCodeAt(p.length >> 1) << 16) | p.charCodeAt(p.length - 1);
+    this.wmNext![idx] = heads[bucket]!;
+    heads[bucket] = idx;
   }
 
   private putCandidate(source: AnswerSource): void {
@@ -135,32 +184,27 @@ export class AnswerSources {
       if (needle.length < this.minNeedleLen) this.minNeedleLen = needle.length;
       if (this.indexDirty) continue;
       if (needle.length < PREFIX_LEN) this.shortNeedles.push({ source, needle });
-      else this.unindexedNeedles.push({ source, needle });
+      else this.insertIndexedNeedle({ source, needle });
     }
   }
 
   private ensureMarkIndex(): void {
-    if (!this.indexDirty && this.unindexedNeedles.length < REBUILD_DELTA_THRESHOLD) return;
-    this.prefixIndex.clear();
+    if (!this.indexDirty) return;
     this.shortNeedles = [];
-    this.unindexedNeedles = [];
+    this.indexedNeedles = [];
     this.minNeedleLen = Infinity;
+    if (this.wmShift) {
+      this.wmShift.fill(WM_MAX_SHIFT);
+      this.wmShift0!.fill(WM_MAX_SHIFT);
+      this.wmHeads!.fill(-1);
+    }
     for (const { source, needles } of this.candidates.values()) {
       for (const needle of needles) {
         if (needle.length < this.minNeedleLen) this.minNeedleLen = needle.length;
-        if (needle.length < PREFIX_LEN) {
-          this.shortNeedles.push({ source, needle });
-          continue;
-        }
-        const prefix = needle.slice(0, PREFIX_LEN);
-        const bucket = this.prefixIndex.get(prefix);
-        if (bucket) bucket.push({ source, needle });
-        else this.prefixIndex.set(prefix, [{ source, needle }]);
+        if (needle.length < PREFIX_LEN) this.shortNeedles.push({ source, needle });
+        else this.insertIndexedNeedle({ source, needle });
       }
     }
-    this.prefixRegex = this.prefixIndex.size
-      ? new RegExp([...this.prefixIndex.keys()].map(escapeRegExp).join('|'), 'g')
-      : null;
     this.indexDirty = false;
   }
 
@@ -214,25 +258,48 @@ export class AnswerSources {
       }
     };
     for (const item of this.shortNeedles) scanNeedle(item);
-    for (const item of this.unindexedNeedles) scanNeedle(item);
-    if (this.prefixRegex) {
-      let needleCursor: Map<string, number> | null = null;
-      this.prefixRegex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = this.prefixRegex.exec(text)) !== null) {
-        const start = match.index;
-        const bucket = this.prefixIndex.get(match[0]);
-        if (bucket) {
-          for (const { source, needle } of bucket) {
-            if (start + needle.length > text.length || !text.startsWith(needle, start)) continue;
-            const key = `${source.id}:${needle.length}`;
-            if ((needleCursor?.get(key) ?? 0) > start) continue;
-            (needleCursor ??= new Map()).set(key, start + needle.length);
-            const tag = `[source:${source.id}] `;
-            if (start < tag.length || !text.startsWith(tag, start - tag.length)) hits.push({ start, end: start + needle.length, source });
-          }
+    const indexedCount = this.indexedNeedles.length;
+    if (indexedCount > 0 && text.length >= PREFIX_LEN) {
+      const limit = text.length - PREFIX_LEN;
+      const shift = this.wmShift!;
+      const shift0 = this.wmShift0!;
+      const heads = this.wmHeads!;
+      const next = this.wmNext!;
+      const sig = this.wmSig!;
+      const tail = this.wmTail!;
+      const cursor = this.wmCursor!;
+      const items = this.indexedNeedles;
+      cursor.subarray(0, indexedCount).fill(0);
+      let i = 0;
+      while (i <= limit) {
+        const hEnd = ((text.charCodeAt(i + 10) * 40503) ^ text.charCodeAt(i + 11)) & WM_MASK;
+        const step = shift[hEnd]!;
+        if (step !== 0) {
+          i += step;
+          continue;
         }
-        this.prefixRegex.lastIndex = start + 1;
+        const bucket = (hEnd ^ (text.charCodeAt(i) * 257) ^ (text.charCodeAt(i + 5) * 17)) & WM_MASK;
+        let e = heads[bucket]!;
+        if (e >= 0) {
+          const s18 = (text.charCodeAt(i + 1) << 16) | text.charCodeAt(i + 8);
+          do {
+            if (sig[e] === s18 && cursor[e]! <= i) {
+              const { source, needle } = items[e]!;
+              const end = i + needle.length;
+              if (
+                end <= text.length
+                && ((text.charCodeAt(i + (needle.length >> 1)) << 16) | text.charCodeAt(end - 1)) === tail[e]
+                && text.startsWith(needle, i)
+              ) {
+                cursor[e] = end;
+                const tag = `[source:${source.id}] `;
+                if (i < tag.length || !text.startsWith(tag, i - tag.length)) hits.push({ start: i, end, source });
+              }
+            }
+            e = next[e]!;
+          } while (e >= 0);
+        }
+        i += shift0[hEnd]!;
       }
     }
     if (!hits.length) return text;
@@ -300,24 +367,8 @@ export class AnswerSources {
 
   private resolveCite(cite: { source: string; anchor: string } | { text: string; from?: string }): { source?: AnswerSource; missed: boolean } {
     if (!('anchor' in cite)) return { missed: false };
-    if (this.citeCacheVersion !== this.records.version) {
-      this.citeCache.clear();
-      this.citeCacheVersion = this.records.version;
-    }
-    const key = `${cite.source}\0${cite.anchor}`;
-    const cached = this.citeCache.get(key);
-    if (cached !== undefined) return cached ? { source: cached, missed: false } : { missed: true };
     const match = capturedCite(cite, this.records);
-    if (match) {
-      if (this.citeCache.size >= CITE_CACHE_LIMIT) this.citeCache.clear();
-      this.citeCache.set(key, match.source);
-      return { source: match.source, missed: false };
-    }
-    if (!this.records.archive || this.records.get(cite.source) !== undefined) {
-      if (this.citeCache.size >= CITE_CACHE_LIMIT) this.citeCache.clear();
-      this.citeCache.set(key, null);
-    }
-    return { missed: true };
+    return match ? { source: match.source, missed: false } : { missed: true };
   }
 
   hasSources(): boolean {

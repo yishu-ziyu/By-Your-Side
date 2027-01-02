@@ -186,3 +186,90 @@ test("示意里的出处和正文出处走同一套核对、保存和局部修�
   const interrupted = reply.replace("</card>", '<cite node="tip" source="');
   assert.deepEqual(store.cited(interrupted).map((source) => source.id), [id], "回答中断时，已经写完的来源也要跟着保存");
 });
+
+test("AnswerSources.mark Wu-Manber shift handles 1-char adjacent patterns, high-BMP CJK, and >512 candidate eviction", () => {
+  const adj = new AnswerSources();
+  adj.add("abcdefghijkl", "https://a.example/1");
+  adj.add("bcdefghijklm", "https://a.example/2");
+  const markedAdj = adj.mark("xxabcdefghijklmyy");
+  assert.match(markedAdj, /^xx\[source:s[0-9a-f]+\] abcdefghijklmyy$/);
+  const markedSecond = adj.mark("xx_bcdefghijklmyy");
+  assert.match(markedSecond, /^xx_\[source:s[0-9a-f]+\] bcdefghijklmyy$/);
+
+  const cjk = new AnswerSources();
+  for (let i = 0; i < 540; i += 1) {
+    cjk.add(`这是一段高位汉字测试条目，编号 ${1000 + i}，包含全角标点与换行\n第二行补充 ${i}`, `https://cjk.example/${i}`);
+  }
+  const latest = "这是一段高位汉字测试条目，编号 1539，包含全角标点与换行\n第二行补充 539";
+  const markedLatest = cjk.mark(`前缀 ${latest} 后缀`);
+  assert.match(markedLatest, /前缀 \[source:s[0-9a-f]+\] 这是一段高位汉字测试条目/);
+  assert.equal(cjk.mark(markedLatest), markedLatest);
+});
+
+test("capturedCite preserves giu Kelvin/Long-S folding, Turkish I offsets, overlapping uniqueness, and >600 WeakMap entries", () => {
+  const specialDoc = {
+    id: "s11112222",
+    from: "https://example.org/unicode",
+    text: "Header İ prefix before KelvinScaleMetric and LongſtringToken end.",
+  };
+  const specialMap = new Map([[specialDoc.id, specialDoc]]);
+  const kelvinHit = capturedCite({ source: specialDoc.id, anchor: "kelvinscalemetric" }, specialMap);
+  assert.ok(kelvinHit);
+  assert.equal(specialDoc.text.slice(kelvinHit.start, kelvinHit.end), "KelvinScaleMetric");
+  const longSHit = capturedCite({ source: specialDoc.id, anchor: "longstringtoken" }, specialMap);
+  assert.ok(longSHit);
+  assert.equal(specialDoc.text.slice(longSHit.start, longSHit.end), "LongſtringToken");
+
+  const ambigKelvin = {
+    id: "s11112223",
+    from: "https://example.org/ambig",
+    text: "First KelvinScaleMetric and second kelvinscalemetric.",
+  };
+  assert.equal(capturedCite({ source: ambigKelvin.id, anchor: "kelvinscalemetric" }, new Map([[ambigKelvin.id, ambigKelvin]])), undefined);
+
+  const turkishAsciiDoc = {
+    id: "s11112224",
+    from: "https://example.org/turkish",
+    text: "İstanbul İZMİR prefix UniqueAsciiAnchor42 suffix.",
+  };
+  const trHit = capturedCite({ source: turkishAsciiDoc.id, anchor: "uniqueasciianchor42" }, new Map([[turkishAsciiDoc.id, turkishAsciiDoc]]));
+  assert.ok(trHit);
+  assert.equal(turkishAsciiDoc.text.slice(trHit.start, trHit.end), "UniqueAsciiAnchor42");
+
+  const overlapDoc = { id: "s11112225", from: "https://example.org/overlap", text: "prefix abababababab suffix" };
+  assert.equal(capturedCite({ source: overlapDoc.id, anchor: "ababababab" }, new Map([[overlapDoc.id, overlapDoc]])), undefined);
+
+  const manyDoc = {
+    id: "s11112226",
+    from: "https://example.org/many",
+    text: Array.from({ length: 620 }, (_, i) => `AnchorToken_${1000 + i}_End`).join(" "),
+  };
+  const manyMap = new Map([[manyDoc.id, manyDoc]]);
+  for (let i = 0; i < 620; i += 1) {
+    const token = `anchortoken_${1000 + i}_end`;
+    const hit = capturedCite({ source: manyDoc.id, anchor: token }, manyMap);
+    assert.ok(hit);
+    assert.equal(manyDoc.text.slice(hit.start, hit.end), `AnchorToken_${1000 + i}_End`);
+  }
+});
+
+test("inproc node-crypto sha256 shim matches native node:crypto across block boundaries, UTF-8 emojis, subarrays, and multi-part updates", async () => {
+  const { createHash: nativeHash } = await import("node:crypto");
+  const { createHash: shimHash } = await import("../../extension/src/inproc/shims/node-crypto.js");
+
+  for (const len of [0, 1, 55, 56, 57, 63, 64, 65, 127, 128, 129, 4096, 120_013]) {
+    const raw = new Uint8Array(len + 16);
+    for (let i = 0; i < raw.length; i += 1) raw[i] = (i * 131 + 29) & 0xff;
+    const sub = raw.subarray(7, 7 + len);
+    assert.equal(shimHash("sha256").update(sub).digest("hex"), nativeHash("sha256").update(sub).digest("hex"), `bytes len=${len}`);
+  }
+
+  const unicodePayload = `https://example.org/文章\0${"中文🚀éﬁ".repeat(15_000)}`;
+  assert.equal(shimHash("sha256").update(unicodePayload).digest("hex"), nativeHash("sha256").update(unicodePayload).digest("hex"));
+
+  const partB = new TextEncoder().encode("中间字节块🚀");
+  assert.equal(
+    shimHash("sha256").update("头部文字").update(partB).update("尾部文字").digest("hex"),
+    nativeHash("sha256").update("头部文字").update(partB).update("尾部文字").digest("hex"),
+  );
+});

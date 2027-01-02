@@ -98,26 +98,56 @@ export class AnswerSourceTurns {
   }
 }
 
+type CiteSpan = { start: number; end: number };
+
+// WHY: WeakMap keys anchor lookups directly to the immutable AnswerSource object so results auto-GC with dropped sources without a 512-entry cache-clear cliff.
+const sourceCiteCaches = new WeakMap<AnswerSource, Map<string, CiteSpan | null>>();
+
+function codePointCount(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if ((c & 0xfc00) === 0xd800 && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i += 1;
+    count += 1;
+  }
+  return count;
+}
+
+function locateAnchorInSource(source: AnswerSource, anchor: string): CiteSpan | null {
+  const length = codePointCount(anchor);
+  if (length < 8) {
+    if (length < 4 || (anchor.match(/\p{Unified_Ideograph}/gu)?.length ?? 0) < 3 && (anchor.match(/\d/g)?.length ?? 0) < 4) return null;
+    const start = source.text.indexOf(anchor);
+    if (start < 0 || source.text.indexOf(anchor, start + 1) >= 0) return null;
+    return { start, end: start + anchor.length };
+  }
+  const pattern = new RegExp(anchor.split(/\s+/).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'giu');
+  const match = pattern.exec(source.text);
+  if (!match) return null;
+  // WHY: 重叠的两处也不能凭第一次命中决定引用落点。
+  const firstCodeUnit = match[0].charCodeAt(0);
+  const step = (firstCodeUnit & 0xfc00) === 0xd800 && match[0].length > 1 && (match[0].charCodeAt(1) & 0xfc00) === 0xdc00 ? 2 : 1;
+  pattern.lastIndex = match.index + step;
+  if (pattern.test(source.text)) return null;
+  return { start: match.index, end: match.index + match[0].length };
+}
+
 export function capturedCite(cite: DiagramCite, sources?: AnswerSourceMap): { source: AnswerSource; start: number; end: number } | undefined {
   const source = sources?.get(cite.source);
   if (!source) return undefined;
   const anchor = cite.anchor.trim();
-  if (anchor.length > 80) return undefined;
-  const length = [...anchor].length;
-  if (length < 8) {
-    if (length < 4 || (anchor.match(/\p{Unified_Ideograph}/gu)?.length ?? 0) < 3 && (anchor.match(/\d/g)?.length ?? 0) < 4) return undefined;
-    const start = source.text.indexOf(anchor);
-    if (start < 0 || source.text.indexOf(anchor, start + 1) >= 0) return undefined;
-    return { source, start, end: start + anchor.length };
+  if (anchor.length < 4 || anchor.length > 80) return undefined;
+  let hits = sourceCiteCaches.get(source);
+  if (!hits) {
+    hits = new Map();
+    sourceCiteCaches.set(source, hits);
   }
-  const pattern = new RegExp(anchor.split(/\s+/).map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+'), 'giu');
-  const match = pattern.exec(source.text);
-  if (match) {
-    // WHY: 重叠的两处也不能凭第一次命中决定引用落点。
-    pattern.lastIndex = match.index + [...match[0]][0]!.length;
-    if (pattern.test(source.text)) return undefined;
+  let span = hits.get(anchor);
+  if (span === undefined) {
+    span = locateAnchorInSource(source, anchor);
+    hits.set(anchor, span);
   }
-  return match ? {source,start:match.index,end:match.index+match[0].length} : undefined;
+  return span ? { source, start: span.start, end: span.end } : undefined;
 }
 
 // WHY: 引语只能从读过的原文里切出来；模型在引用里写的字没有任何通路进到这里。

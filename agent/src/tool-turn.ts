@@ -6,62 +6,44 @@ import { RUN_CONTEXT_HEADER } from "./context-fit.js";
 // WHY: 这些是工具记录的文本边界，不是指令。只识别协议形状，不解析或复用其中的工具名、参数和代码。
 const CALL_TAGS = ["<tool_call>", "<|tool_calls_section_begin|>", "<|tool_call_begin|>"];
 const CALL_OPENERS = ["[Called tool ", ...CALL_TAGS];
-const MAX_CALL_OPENER_LEN = Math.max(...CALL_OPENERS.map(tag => tag.length));
-const STREAM_SEAM_LEN = 16;
+const MAX_OPENER_LEN = Math.max(...CALL_OPENERS.map(tag => tag.length));
+const MAX_OPENER_OVERLAP = MAX_OPENER_LEN - 1;
 const TRANSCRIPT = /^\[Called tool [\w.:-]+ with\s*\{/;
+const FENCE_MARK = /^(?:`{3,}|~{3,})/;
 const OMITTED = "[Previous assistant output contained a tool transcript in prose. That text executed nothing.]";
 
-interface StreamTextScan {
-  lastRef: string;
-  checkedLen: number;
-  seam: string;
-  hasOpener: boolean;
-}
-
-const streamTranscriptCache = new WeakMap<AssistantMessage, StreamTextScan>();
-
-function hasStreamingToolText(text: string, state: StreamTextScan, delta?: string): boolean {
-  if (!state.hasOpener) {
-    if (delta === undefined && state.checkedLen > 0 && text === state.lastRef) {
-      return hasTrailingPartialOpener(text);
-    }
-    if (
-      delta !== undefined &&
-      text.length === state.checkedLen + delta.length &&
-      text.slice(state.checkedLen) === delta &&
-      (state.checkedLen === 0 || text.slice(Math.max(0, state.checkedLen - STREAM_SEAM_LEN), state.checkedLen) === state.seam)
-    ) {
-      // WHY: slice only the rightmost overlap window so V8 never flattens the growing ConsString on every token, while done/error always run full uncached toolText.
-      const window = text.slice(Math.max(0, state.checkedLen - (MAX_CALL_OPENER_LEN - 1)));
-      const hasBracketOrAngle = window.includes("[") || window.includes("<");
-      if (hasBracketOrAngle && CALL_OPENERS.some(tag => window.includes(tag))) {
-        state.hasOpener = true;
-      } else {
-        state.lastRef = text;
-        state.checkedLen = text.length;
-        state.seam = text.slice(Math.max(0, text.length - STREAM_SEAM_LEN));
-        if (!hasTrailingPartialOpener(window)) return false;
-        return toolText(text, true);
+function lineHasCallOpenerFrom(line: string, fromIndex = 0): boolean {
+  for (let i = Math.max(0, fromIndex), end = line.length - 10; i < end; i += 1) {
+    const c = line.charCodeAt(i);
+    if (c === 0x5b) {
+      if (line.charCodeAt(i + 1) === 0x43 && line.startsWith("[Called tool ", i)) return true;
+    } else if (c === 0x3c) {
+      const c1 = line.charCodeAt(i + 1);
+      if (c1 === 0x74) {
+        if (line.startsWith("<tool_call>", i)) return true;
+      } else if (c1 === 0x7c) {
+        if (line.startsWith("<|tool_call_begin|>", i) || line.startsWith("<|tool_calls_section_begin|>", i)) return true;
       }
     }
   }
-  const hit = toolText(text, true);
-  if (!hit && !CALL_OPENERS.some(tag => text.includes(tag))) {
-    state.lastRef = text;
-    state.checkedLen = text.length;
-    state.seam = text.slice(Math.max(0, text.length - STREAM_SEAM_LEN));
-    state.hasOpener = false;
-  } else {
-    state.hasOpener = true;
-  }
-  return hit;
+  return false;
 }
 
-function hasTrailingPartialOpener(tailWindow: string): boolean {
-  const lastNl = tailWindow.lastIndexOf("\n");
-  const tail = (lastNl >= 0 ? tailWindow.slice(lastNl + 1) : tailWindow).trimStart();
-  if (!tail || (tail[0] !== "[" && tail[0] !== "<")) return false;
-  return CALL_OPENERS.some(tag => tag.startsWith(tail));
+function matchesCallTagAt(text: string, at: number): boolean {
+  for (let i = 0; i < CALL_TAGS.length; i += 1) {
+    if (text.startsWith(CALL_TAGS[i]!, at)) return true;
+  }
+  return false;
+}
+
+function matchesCallOpenerPrefixAt(text: string, at: number): boolean {
+  const rem = text.length - at;
+  if (rem <= 0 || rem > MAX_OPENER_LEN) return false;
+  const sub = at === 0 ? text : text.slice(at);
+  for (let i = 0; i < CALL_OPENERS.length; i += 1) {
+    if (CALL_OPENERS[i]!.startsWith(sub)) return true;
+  }
+  return false;
 }
 
 export function toolText(text: string, streaming = false): boolean {
@@ -69,46 +51,295 @@ export function toolText(text: string, streaming = false): boolean {
   if (!CALL_OPENERS.some(tag => text.includes(tag))) {
     if (!streaming) return false;
     const tail = text.slice(text.lastIndexOf("\n") + 1).trimStart();
-    return !!tail && CALL_OPENERS.some(tag => tag.startsWith(tail));
+    return !!tail && matchesCallOpenerPrefixAt(tail, 0);
   }
   let fence = "";
-  const lines = text.split("\n");
-  for (const [i, line] of lines.entries()) {
+  let pos = 0;
+  while (pos <= text.length) {
+    const nl = text.indexOf("\n", pos);
+    const isLast = nl === -1;
+    const line = isLast ? text.slice(pos) : text.slice(pos, nl);
+    pos = isLast ? text.length + 1 : nl + 1;
     const trimmed = line.trimStart();
-    const mark = /^(?:`{3,}|~{3,})/.exec(trimmed)?.[0];
+    if (!trimmed) continue;
+    const c0 = trimmed.charCodeAt(0);
+    const mark = c0 === 0x60 || c0 === 0x7e ? FENCE_MARK.exec(trimmed)?.[0] : undefined;
     if (fence) {
       if (mark?.startsWith(fence) && !trimmed.slice(mark.length).trim()) fence = "";
       continue;
     }
     if (mark) { fence = mark; continue; }
-    if (TRANSCRIPT.test(trimmed) || CALL_TAGS.some(tag => trimmed.startsWith(tag))) return true;
-    if (streaming && trimmed && i === lines.length - 1
-      && (CALL_OPENERS.some(tag => tag.startsWith(trimmed)) || trimmed.startsWith(CALL_OPENERS[0]!))) return true;
+    if ((c0 === 0x5b && TRANSCRIPT.test(trimmed)) || (c0 === 0x3c && matchesCallTagAt(trimmed, 0))) return true;
+    if (streaming && isLast && (c0 === 0x5b || c0 === 0x3c)
+      && (matchesCallOpenerPrefixAt(trimmed, 0) || trimmed.startsWith(CALL_OPENERS[0]!))) return true;
   }
   return false;
 }
 
-function messageTextOnly(message: AssistantMessage): string {
-  const list = message.content;
-  if (list.length === 1) return list[0]!.type === "text" ? list[0]!.text : "";
-  let text = "";
-  for (let i = 0; i < list.length; i += 1) {
-    const part = list[i]!;
-    if (part.type === "text") text = text === "" ? part.text : text + part.text;
+class StreamToolTextScanner {
+  prev = "";
+  private lineStart = 0;
+  private openerScanPos = 0;
+  private lineLeadPos = -1;
+  private fence = "";
+  private seenOpener = false;
+  private violated = false;
+  private lastResult = false;
+
+  reset(): void {
+    this.prev = "";
+    this.lineStart = 0;
+    this.openerScanPos = 0;
+    this.lineLeadPos = -1;
+    this.fence = "";
+    this.seenOpener = false;
+    this.violated = false;
+    this.lastResult = false;
   }
-  return text;
+
+  private commitLineRange(text: string, start: number, end: number, openerFrom: number, leadPos: number): void {
+    const line = text.slice(start, end);
+    if (!this.seenOpener && lineHasCallOpenerFrom(line, Math.max(0, openerFrom - start))) {
+      this.seenOpener = true;
+    }
+    const trimmed = leadPos >= start && leadPos < end ? text.slice(leadPos, end) : line.trimStart();
+    if (!trimmed) return;
+    const c0 = trimmed.charCodeAt(0);
+    const mark = c0 === 0x60 || c0 === 0x7e ? FENCE_MARK.exec(trimmed)?.[0] : undefined;
+    if (this.fence) {
+      if (mark?.startsWith(this.fence) && !trimmed.slice(mark.length).trim()) this.fence = "";
+      return;
+    }
+    if (mark) {
+      this.fence = mark;
+      return;
+    }
+    if ((c0 === 0x5b && TRANSCRIPT.test(trimmed)) || (c0 === 0x3c && matchesCallTagAt(trimmed, 0))) {
+      this.violated = true;
+    }
+  }
+
+  private advanceOpenTail(text: string, appendedFrom: number, piece: string): boolean {
+    if (this.lineLeadPos < 0 && piece.length > 0) {
+      const trimmedPiece = piece.trimStart();
+      if (trimmedPiece.length > 0) {
+        this.lineLeadPos = appendedFrom + (piece.length - trimmedPiece.length);
+      }
+    }
+    if (!this.seenOpener) {
+      // WHY: 直接在已由前缀校验拍平的 text 上从 openerScanPos 扫描，避免拼接次级 ConsString 引发逐字符爬树退化。
+      if (lineHasCallOpenerFrom(text, Math.max(this.lineStart, this.openerScanPos))) {
+        this.seenOpener = true;
+      } else {
+        this.openerScanPos = Math.max(this.lineStart, text.length - MAX_OPENER_OVERLAP);
+      }
+    }
+    const lead = this.lineLeadPos;
+    if (lead < 0) return (this.lastResult = false);
+    const c0 = text.charCodeAt(lead);
+    if (c0 !== 0x5b && c0 !== 0x3c) return (this.lastResult = false);
+    if (!this.seenOpener) {
+      return (this.lastResult = matchesCallOpenerPrefixAt(text, lead));
+    }
+    if (this.fence) return (this.lastResult = false);
+    if (c0 === 0x3c) {
+      return (this.lastResult = matchesCallTagAt(text, lead) || matchesCallOpenerPrefixAt(text, lead));
+    }
+    if (text.startsWith(CALL_OPENERS[0]!, lead)) {
+      return (this.lastResult = true);
+    }
+    return (this.lastResult = matchesCallOpenerPrefixAt(text, lead));
+  }
+
+  check(text: string): boolean {
+    if (text === this.prev) return this.lastResult;
+    if (text.length === 0) {
+      this.reset();
+      return false;
+    }
+    let chunk: string;
+    let chunkStart: number;
+    // WHY: 逐段校验真实前缀一致性（slice 同时将 V8 ConsString 原地拍平为平面串），严防跨块 JSON 转义或原地非前缀改写绕过围栏与行首游标。
+    if (this.prev.length === 0) {
+      chunk = text;
+      chunkStart = 0;
+    } else if (text.length > this.prev.length && text.slice(0, this.prev.length) === this.prev) {
+      chunkStart = this.prev.length;
+      chunk = text.slice(chunkStart);
+    } else {
+      this.reset();
+      chunk = text;
+      chunkStart = 0;
+    }
+    this.prev = text;
+    if (this.violated) return (this.lastResult = true);
+
+    const firstNl = chunk.indexOf("\n");
+    if (firstNl === -1) {
+      return this.advanceOpenTail(text, chunkStart, chunk);
+    }
+
+    let nlAbs = chunkStart + firstNl;
+    this.commitLineRange(text, this.lineStart, nlAbs, this.openerScanPos, this.lineLeadPos);
+    this.lineStart = nlAbs + 1;
+    this.openerScanPos = this.lineStart;
+    this.lineLeadPos = -1;
+    if (this.violated) return (this.lastResult = true);
+
+    let localPos = firstNl + 1;
+    let localNl = chunk.indexOf("\n", localPos);
+    while (localNl !== -1) {
+      nlAbs = chunkStart + localNl;
+      this.commitLineRange(text, this.lineStart, nlAbs, this.lineStart, -1);
+      this.lineStart = nlAbs + 1;
+      this.openerScanPos = this.lineStart;
+      if (this.violated) return (this.lastResult = true);
+      localPos = localNl + 1;
+      localNl = chunk.indexOf("\n", localPos);
+    }
+    return localPos < chunk.length
+      ? this.advanceOpenTail(text, chunkStart + localPos, chunk.slice(localPos))
+      : (this.lastResult = false);
+  }
 }
 
-function transcript(message: AssistantMessage, streaming = false, delta?: string): boolean {
-  const text = messageTextOnly(message);
-  if (!text) return false;
-  if (!streaming) return toolText(text, false);
-  let state = streamTranscriptCache.get(message);
-  if (!state) {
-    state = { lastRef: "", checkedLen: 0, seam: "", hasOpener: false };
-    streamTranscriptCache.set(message, state);
+class TurnStreamGate {
+  readonly text = new StreamToolTextScanner();
+  readonly deliveries = new Map<number, StreamToolTextScanner>();
+
+  reset(): void {
+    this.text.reset();
+    this.deliveries.clear();
   }
-  return hasStreamingToolText(text, state, delta);
+
+  acceptAndFreeze(event: Exclude<AssistantMessageEvent, { type: "done" | "error" }>): AssistantMessage["content"] | undefined {
+    const src = event.partial.content;
+    if (src.length === 0) {
+      if (this.text.check("")) return undefined;
+      return [];
+    }
+    if (src.length === 1) {
+      const p0 = src[0]!;
+      if (p0.type === "text") {
+        if (this.text.check(p0.text)) return undefined;
+        return [{ ...p0 }];
+      }
+      if (this.text.check("")) return undefined;
+      if (p0.type === "toolCall" && p0.name === "send_user_message" && typeof p0.arguments?.content === "string") {
+        let scanner = this.deliveries.get(0);
+        if (!scanner) {
+          scanner = new StreamToolTextScanner();
+          this.deliveries.set(0, scanner);
+        }
+        if (scanner.check(p0.arguments.content)) return undefined;
+        return [{ ...p0, arguments: { ...p0.arguments } }];
+      }
+      return [p0];
+    }
+
+    let text = "";
+    let hasDelivery = false;
+    for (let i = 0; i < src.length; i += 1) {
+      const part = src[i]!;
+      if (part.type === "text") {
+        text = text.length === 0 ? part.text : text + part.text;
+      } else if (part.type === "toolCall" && part.name === "send_user_message") {
+        hasDelivery = true;
+      }
+    }
+    if (this.text.check(text)) return undefined;
+
+    if (hasDelivery) {
+      for (let i = 0; i < src.length; i += 1) {
+        const part = src[i]!;
+        if (part.type === "toolCall" && part.name === "send_user_message" && typeof part.arguments?.content === "string") {
+          let scanner = this.deliveries.get(i);
+          if (!scanner) {
+            scanner = new StreamToolTextScanner();
+            this.deliveries.set(i, scanner);
+          }
+          if (scanner.check(part.arguments.content)) return undefined;
+        }
+      }
+    }
+
+    const out = new Array<AssistantMessage["content"][number]>(src.length);
+    for (let i = 0; i < src.length; i += 1) {
+      const part = src[i]!;
+      if (part.type === "text") {
+        out[i] = { ...part };
+      } else if (part.type === "toolCall" && part.name === "send_user_message" && part.arguments && typeof part.arguments === "object") {
+        out[i] = { ...part, arguments: { ...part.arguments } };
+      } else {
+        out[i] = part;
+      }
+    }
+    return out;
+  }
+}
+
+const gatesByPartial = new WeakMap<AssistantMessage, TurnStreamGate>();
+const gatesByUsage = new WeakMap<object, TurnStreamGate>();
+const fallbackGates = [new TurnStreamGate(), new TurnStreamGate(), new TurnStreamGate(), new TurnStreamGate()];
+let fallbackCursor = 0;
+let hotPartial: AssistantMessage | null = null;
+let hotUsage: object | null = null;
+let hotGate: TurnStreamGate | null = null;
+
+function rememberHotGate(partial: AssistantMessage, usage: object | null, gate: TurnStreamGate): TurnStreamGate {
+  hotPartial = partial;
+  hotUsage = usage;
+  hotGate = gate;
+  return gate;
+}
+
+function gateForPartial(partial: AssistantMessage, isStart: boolean): TurnStreamGate {
+  const usage = partial.usage && typeof partial.usage === "object" ? partial.usage : null;
+  if (!isStart && hotGate !== null && (partial === hotPartial || (usage !== null && usage === hotUsage))) {
+    hotPartial = partial;
+    return hotGate;
+  }
+  let gate = gatesByPartial.get(partial) ?? (usage ? gatesByUsage.get(usage) : undefined);
+  if (isStart) {
+    if (!gate) gate = new TurnStreamGate();
+    else gate.reset();
+    gatesByPartial.set(partial, gate);
+    if (usage) gatesByUsage.set(usage, gate);
+    return rememberHotGate(partial, usage, gate);
+  }
+  if (gate) return rememberHotGate(partial, usage, gate);
+  let text = "";
+  for (let i = 0; i < partial.content.length; i += 1) {
+    const part = partial.content[i]!;
+    if (part.type === "text") text = text.length === 0 ? part.text : text + part.text;
+  }
+  for (let i = 0; i < fallbackGates.length; i += 1) {
+    const candidate = fallbackGates[i]!;
+    if (text.length > 0 && candidate.text.prev.length > 0 && text.length >= candidate.text.prev.length && text.slice(0, candidate.text.prev.length) === candidate.text.prev) {
+      return rememberHotGate(partial, usage, candidate);
+    }
+    if (text.length === 0 && candidate.deliveries.size > 0) {
+      for (const [idx, scanner] of candidate.deliveries) {
+        const part = partial.content[idx];
+        const argText = part?.type === "toolCall" && part.name === "send_user_message" && typeof part.arguments?.content === "string" ? part.arguments.content : "";
+        if (scanner.prev.length > 0 && argText.length >= scanner.prev.length && argText.slice(0, scanner.prev.length) === scanner.prev) {
+          return rememberHotGate(partial, usage, candidate);
+        }
+      }
+    }
+  }
+  const chosen = fallbackGates[fallbackCursor & 3]!;
+  fallbackCursor += 1;
+  chosen.reset();
+  gatesByPartial.set(partial, chosen);
+  if (usage) gatesByUsage.set(usage, chosen);
+  return rememberHotGate(partial, usage, chosen);
+}
+
+function transcript(message: AssistantMessage, streaming = false): boolean {
+  let text = "";
+  for (const part of message.content) if (part.type === "text") text += part.text;
+  return toolText(text, streaming);
 }
 
 // WHY: 旧的回答也可能被复制到框架生成的会话摘要中。只改模型看见的投影，不动用户、网页、工具结果和原始存档。
@@ -132,9 +363,7 @@ function cleanProjection(line: string): string {
   } catch { return line; }
 }
 
-const historyForModelCache = new WeakMap<Message, Message>();
-
-function computeHistoryForModel(message: Message): Message {
+export function historyForModel(message: Message): Message {
   if (message.role === "assistant" && transcript(message)) {
     const calls = message.content.filter(part => part.type === "toolCall");
     return { ...message, content: calls.length ? calls : [{ type: "text", text: OMITTED }] };
@@ -146,15 +375,6 @@ function computeHistoryForModel(message: Message): Message {
     if (content !== original) return { ...message, content };
   }
   return message;
-}
-
-export function historyForModel(message: Message): Message {
-  const cached = historyForModelCache.get(message);
-  if (cached) return cached;
-  // WHY: historical Message instances are immutable once committed; memoizing avoids O(T^2) full-history transcript scans across tool turns.
-  const sanitized = computeHistoryForModel(message);
-  historyForModelCache.set(message, sanitized);
-  return sanitized;
 }
 
 export type ToolMode = "auto" | "repair" | "evidence";
@@ -248,17 +468,23 @@ export type TurnFault = "text_tool" | "missing_call" | "wrong_stop";
 // WHY: 只有原生工具块和工具结束信号同时成立才交给执行器。混合输出保留真实调用，避免已给出的动作被重新请求。
 export function acceptTurn(event: AssistantMessageEvent, repairing: boolean): AssistantMessageEvent | TurnFault | undefined {
   if (event.type === "error") {
+    hotPartial = null;
+    hotUsage = null;
+    hotGate = null;
     if (repairing && event.reason !== "aborted") return rejectedTurn(event.error);
     return repairing || transcript(event.error, true) ? { ...event, error: { ...event.error, content: [] } } : event;
   }
   if (event.type !== "done") {
-    if (event.type === "start" || event.type === "text_start") streamTranscriptCache.delete(event.partial);
-    const textDelta = event.type === "text_delta" ? event.delta : undefined;
-    // WHY: 供应商会复用并继续写入同一个 partial。冻结已放行的文本，避免后面的片段绕过检查。
-    if (repairing || transcript(event.partial, true, textDelta) || printedDelivery(event.partial, true)) return;
-    const content = event.partial.content.map(part => part.type === "text" ? { ...part } : part);
+    if (repairing) return;
+    // WHY: 供应商会复用并继续写入同一个 partial。按前缀游标增量核查并冻结已放行快照，避免后面的片段绕过检查。
+    const gate = gateForPartial(event.partial, event.type === "start");
+    const content = gate.acceptAndFreeze(event);
+    if (!content) return;
     return { ...event, partial: { ...event.partial, content } };
   }
+  hotPartial = null;
+  hotUsage = null;
+  hotGate = null;
   const message = event.message;
   if (printedDelivery(message, false)) return "text_tool";
   const native = message.content.some(part => part.type === "toolCall");
@@ -274,12 +500,6 @@ export function acceptTurn(event: AssistantMessageEvent, repairing: boolean): As
 }
 
 function printedDelivery(message: AssistantMessage, streaming: boolean): boolean {
-  for (let i = 0; i < message.content.length; i += 1) {
-    const part = message.content[i]!;
-    if (part.type !== "toolCall" || part.name !== "send_user_message") continue;
-    const content = part.arguments?.content;
-    if (typeof content !== "string" || !content) continue;
-    if (toolText(content, streaming)) return true;
-  }
-  return false;
+  return message.content.some(part => part.type === "toolCall" && part.name === "send_user_message"
+    && typeof part.arguments?.content === "string" && toolText(part.arguments.content, streaming));
 }

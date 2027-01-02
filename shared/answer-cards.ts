@@ -508,19 +508,22 @@ function codeRanges(text: string): Array<[number, number]> {
 }
 
 export function cardSpans(text: string): CardSpan[] {
+  if (!text.includes("<") || !MAY_HAVE_CARD.test(text)) return [];
   let masked = text;
   const plainCode = codeRanges(text);
 
-  for (const m of text.matchAll(/<(app|ui)[\s>]/g)) {
-    const open = `<${m[1]}`;
+  if (/<(?:app|ui)[\s>]/.test(text)) {
+    for (const m of text.matchAll(/<(app|ui)[\s>]/g)) {
+      const open = `<${m[1]}`;
 
-    if (plainCode.some(([a, b]) => m.index >= a && m.index < b) || masked.slice(m.index, m.index + open.length) !== open) continue;
-    const close = text.indexOf(`</${m[1]}>`, m.index);
-    const end = close < 0 ? text.length : close;
+      if (plainCode.some(([a, b]) => m.index >= a && m.index < b) || masked.slice(m.index, m.index + open.length) !== open) continue;
+      const close = text.indexOf(`</${m[1]}>`, m.index);
+      const end = close < 0 ? text.length : close;
 
-    masked = masked.slice(0, m.index + open.length) + " ".repeat(Math.max(0, end - m.index - open.length)) + masked.slice(end);
+      masked = masked.slice(0, m.index + open.length) + " ".repeat(Math.max(0, end - m.index - open.length)) + masked.slice(end);
+    }
   }
-  const code = codeRanges(masked);
+  const code = masked === text ? plainCode : codeRanges(masked);
   const spans: CardSpan[] = [];
   let at = 0;
 
@@ -582,7 +585,7 @@ function parseApp(source: string, closed: boolean, tag: "app" | "ui"): Card | un
   return { key: digest(html), title: "", blocks: [{ kind: "app", title: str(attrsOf(head[1]!).title) ?? (tag === "ui" ? "界面" : "小程序"), html, ...(tag === "ui" ? { surface: "ui" as const } : {}) }], buttons: [], closed, numbers: new Set(), values: new Map(), formulas: false };
 }
 
-export function splitAnswer(text: string): AnswerPart[] {
+export function splitAnswer(text: string, spans: readonly CardSpan[] = cardSpans(text)): AnswerPart[] {
   const parts: AnswerPart[] = [];
   const groups: ReferenceBlock[] = [];
   const detached: References = { cites: [], prose: [] };
@@ -600,7 +603,7 @@ export function splitAnswer(text: string): AnswerPart[] {
   };
   let at = 0;
 
-  for (const span of cardSpans(text)) {
+  for (const span of spans) {
     addProse(text.slice(at, span.start));
     const body = span.bare ? `<card>\n${text.slice(span.start, span.bare.bodyEnd)}` : text.slice(span.start, span.closed ? span.end - span.tag.length - 3 : span.end);
 
@@ -661,7 +664,7 @@ export function interfaceIssue(text: string): { evidence: string; correction: st
   const spans = cardSpans(text);
   let at = 0;
 
-  for (const part of splitAnswer(text)) {
+  for (const part of splitAnswer(text, spans)) {
     if (!("card" in part)) continue;
     const span = spans[at++];
 

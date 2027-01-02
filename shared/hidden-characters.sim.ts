@@ -38,4 +38,8 @@ test("要填进网页的内容一起处理，层层嵌套也算；没有问题�
   assert.deepEqual(cleanHidden(params), { target: "@1", value: "smoke@example.com", steps: [{ text: "ab" }], count: 3, empty: null });
   const clean = { a: ["x", { b: "中文" }] };
   assert.equal(cleanHidden(clean), clean);
+  const withProto = JSON.parse(`{"__proto__":"a${ZWSP}b","keep":"ok"}`) as Record<string, unknown>;
+  const cleanedProto = cleanHidden(withProto);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanedProto, "__proto__"), true);
+  assert.equal(cleanedProto["__proto__"], "ab");
 });

@@ -338,3 +338,84 @@ test("PanelHistory.retainedTurnsWithBlobs：删单条消息时按需回填保留
   const missingTurns = await history.retainedTurnsWithBlobs(new Set([u2.seq]), async () => undefined);
   assert.equal(missingTurns[0]?.role === "user" ? missingTurns[0].attachments : "bad", undefined, "Blob 缺失时优雅跳过不阻塞删除");
 });
+
+test("PanelHistory.persistWindow: UTF-8 多字节精确计长，且 markUndelivered/markDelivered/delivery升级/原地context更新立即失效缓存", () => {
+  const history = new PanelHistory(100);
+  const first = history.record({ kind: "user", text: "旧提问🚀🧪 café 中文" });
+  const second = history.record({ kind: "user", text: "当前提问" });
+
+  const exactTwoBytes = new TextEncoder().encode(JSON.stringify(history.since())).length - 1;
+  assert.equal(history.persistWindow(exactTwoBytes).length, 2);
+
+  history.markUndelivered(second.seq, { type: "user_message", text: "超长未送达负载".repeat(40) });
+  assert.equal(history.persistWindow(exactTwoBytes).length, 1, "markUndelivered 增大字节后必须立刻失效旧缓存");
+
+  history.markDelivered(second.seq);
+  assert.equal(history.persistWindow(exactTwoBytes).length, 2, "markDelivered 移除负载后恢复原窗口大小");
+
+  if (second.item.kind === "user") {
+    second.item.context = {
+      title: "外部异步附加标题",
+      url: "https://example.org/ctx",
+      pages: [{ title: "提及页", url: "https://example.org/p", tabId: 9, status: "pending" }],
+    };
+  }
+  const withPendingBytes = new TextEncoder().encode(JSON.stringify(history.since())).length - 1;
+  assert.equal(history.persistWindow(withPendingBytes).length, 2);
+  if (second.item.kind === "user" && second.item.context?.pages?.[0]) {
+    second.item.context.pages[0].status = "unread";
+    second.item.context.pages[0].reason = "那一页已经关掉了，体积变大";
+  }
+  assert.equal(history.persistWindow(withPendingBytes).length, 1, "原地更新 context.pages[].reason 后必须重新计长而不超预算");
+
+  const delHistory = new PanelHistory(20);
+  delHistory.record({ kind: "user", text: "播报前旧记录" });
+  delHistory.record({
+    kind: "server",
+    msg: {
+      type: "agent_event",
+      conversationId: "c1",
+      event: { kind: "user_delivery", delivery: { id: "d1", conversationId: "c1", text: "语音文本🚀", status: "played" } } as never,
+    },
+  });
+  const tightBudget = new TextEncoder().encode(JSON.stringify(delHistory.since())).length - 1;
+  assert.equal(delHistory.persistWindow(tightBudget).length, 2);
+
+  const h2 = new PanelHistory(20);
+  h2.record({ kind: "user", text: "播报前旧记录" });
+  const dComposed = h2.record({
+    kind: "server",
+    msg: {
+      type: "agent_event",
+      conversationId: "c1",
+      event: { kind: "user_delivery", delivery: { id: "d2", conversationId: "c1", text: "语音文本🚀", status: "composed" } } as never,
+    },
+  });
+  const composedBudget = new TextEncoder().encode(JSON.stringify(h2.since())).length - 1;
+  assert.equal(h2.persistWindow(composedBudget - 2).length, 1);
+  const dPlayed = h2.record({
+    kind: "server",
+    msg: {
+      type: "agent_event",
+      conversationId: "c1",
+      event: { kind: "user_delivery", delivery: { id: "d2", conversationId: "c1", text: "语音文本🚀", status: "played" } } as never,
+    },
+  });
+  assert.equal(dPlayed.seq, dComposed.seq);
+  assert.equal(h2.persistWindow(composedBudget - 2).length, 2, "delivery.status 原地从 composed(8B) 升级为 played(6B) 后必须失效缓存");
+
+  const hThumb = new PanelHistory(20);
+  hThumb.record({ kind: "user", text: "第一条保留判断" });
+  const withImg = hThumb.record({
+    kind: "user",
+    text: "带图待生成缩略图",
+    attachments: [{ type: "image", id: "i1", blobId: "b1", name: "a.png", mimeType: "image/png", dataBase64: "QUFB" }],
+  });
+  const preThumbBudget = new TextEncoder().encode(JSON.stringify(hThumb.since())).length - 1;
+  assert.equal(hThumb.persistWindow(preThumbBudget).length, 2);
+  if (withImg.item.kind === "user" && withImg.item.attachments?.[0]?.type === "image") {
+    withImg.item.attachments[0].thumbnail = "data:image/webp;base64," + "T".repeat(400);
+  }
+  assert.equal(hThumb.persistWindow(preThumbBudget).length, 1, "异步原地回填 att.thumbnail 后必须立即重算字节数防超预算");
+  assert.equal(first.seq, 1);
+});

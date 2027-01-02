@@ -89,3 +89,73 @@ test("只向模型提供当前弹层里的文字和控件，排除背景与扩�
   assert.deepEqual(inReadingSurface(tree, { modal: 4, overlays }).map(n => n.nodeId), ["dialog", "post", "content"]);
   assert.throws(() => inReadingSurface(tree, { modal: 9, overlays }), /前台内容已变化/);
 });
+
+test("超过 300 张重复卡片时仍保留每项消歧注记，且严格守住 MAX_ITEM_NODES=500 含 InlineTextBox 边界与属性渲染", async () => {
+  const { axTreeToText, repeatedItemsAndTexts, withEditors } = await import("../axtree.js");
+  type Node = import("../axtree.js").AxNodeLite;
+  const nodes: Node[] = [];
+  let nextId = 1;
+  const add = (parentId: string | undefined, role: string, name?: string, backendDOMNodeId?: number, properties?: Node["properties"], description?: string): string => {
+    const nodeId = String(nextId++);
+    const node: Node = {
+      nodeId,
+      ...(parentId ? { parentId } : {}),
+      childIds: [],
+      ...(backendDOMNodeId !== undefined ? { backendDOMNodeId } : {}),
+      role: { value: role },
+      ...(name !== undefined ? { name: { value: name } } : {}),
+      ...(description !== undefined ? { description: { value: description } } : {}),
+      ...(properties ? { properties } : {}),
+    };
+    nodes.push(node);
+    if (parentId) nodes[Number(parentId) - 1]!.childIds!.push(nodeId);
+    return nodeId;
+  };
+
+  const root = add(undefined, "RootWebArea", "大列表 PR", 1);
+  const main = add(root, "main", "", 2);
+  let bid = 100;
+
+  let card419CopyRef = -1;
+  for (let i = 0; i < 420; i++) {
+    const card = add(main, "article", "", bid++);
+    const title = `Card #${i} unique summary`;
+    const st = add(card, "StaticText", title, bid++);
+    add(st, "InlineTextBox", title);
+    const copyRef = bid++;
+    if (i === 419) card419CopyRef = copyRef;
+    const copyBtn = add(card, "button", "Copy", copyRef, [{ name: "expanded", value: { value: false } }, { name: "disabled", value: { value: true } }]);
+    const copySt = add(copyBtn, "StaticText", "Copy", bid++);
+    add(copySt, "InlineTextBox", "Copy");
+    const replyBtn = add(card, "button", "Reply", bid++);
+    const replySt = add(replyBtn, "StaticText", "Reply", bid++);
+    add(replySt, "InlineTextBox", "Reply");
+  }
+
+  // WHY: 1 huge card with 260 StaticText + 260 InlineTextBox (> 500 total nodes) must still hit MAX_ITEM_NODES and omit item disambiguation.
+  const hugeCard = add(main, "article", "", bid++);
+  const hugeBtnRef = bid++;
+  const hugeBtn = add(hugeCard, "button", "Copy", hugeBtnRef);
+  add(hugeBtn, "StaticText", "Copy", bid++);
+  for (let k = 0; k < 260; k++) {
+    const st = add(hugeCard, "StaticText", `Huge line ${k}`, bid++);
+    add(st, "InlineTextBox", `Huge line ${k}`);
+  }
+
+  const iconBtnRef = bid++;
+  add(main, "button", "\uE001", iconBtnRef);
+  const truncLinkRef = bid++;
+  add(main, "link", "Read full architecture...", truncLinkRef, [{ name: "url", value: { value: "https://site.example/arch" } }], "Read full architecture guide and limits");
+
+  const prepared = withEditors(nodes);
+  const { items } = repeatedItemsAndTexts(prepared);
+  assert.equal(items.size, 840, "420 张正常卡片 × 2 个同名按钮均应产出所在项注记，不被旧 300 上限截断");
+  assert.equal(items.get(card419CopyRef)?.text, "Card #419 unique summary");
+  assert.equal(items.has(hugeBtnRef), false, "含 InlineTextBox 超过 500 节点的超大容器不应被当成列表单卡");
+
+  const rendered = axTreeToText(prepared, 120_000, new Map(), new Set(), new Map(), items);
+  assert.match(rendered.text, /— in item "Card #0 unique summary"/);
+  assert.match(rendered.text, new RegExp(`\\[ref=${iconBtnRef}\\] button "\\[图标\\]"`));
+  assert.match(rendered.text, /"Read full architecture\.\.\." full="Read full architecture guide and limits" url=https:\/\/site\.example\/arch/);
+  assert.match(rendered.text, /button "Copy" disabled — in item "Card #0 unique summary"/);
+});

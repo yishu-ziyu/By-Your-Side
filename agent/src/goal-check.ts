@@ -281,7 +281,19 @@ function wholePageRead(item: { tool: string; text: string }): boolean {
 }
 
 export function staleReads<T extends { tool: string; text: string }>(observations: readonly T[]): Set<T> {
-  return new Set(observations.filter((item, index) => wholePageRead(item) && observations.slice(index + 1).some(later => PAGE_ACTIONS.has(later.tool))));
+  let lastAction = -1;
+  for (let i = observations.length - 1; i >= 0; i -= 1) {
+    if (PAGE_ACTIONS.has(observations[i]!.tool)) {
+      lastAction = i;
+      break;
+    }
+  }
+  const stale = new Set<T>();
+  for (let i = 0; i < lastAction; i += 1) {
+    const item = observations[i]!;
+    if (wholePageRead(item)) stale.add(item);
+  }
+  return stale;
 }
 
 function isGoalReply(value: unknown): value is GoalReply {
@@ -308,11 +320,78 @@ const NAME_PATTERN = new RegExp(`(?<![\\p{L}\\p{N}])(?:Dr\\. )?${NAME_WORD}(?: \
 
 const nameWords = (text: string) => (plainText(text).match(UNICODE_WORD_RE) ?? []).filter(word => word.length > 1);
 
-function indexTextIntoPairs(text: string, into: { pairs: Set<string>; complete: boolean }): void {
-  const words = nameWords(text);
-  for (let i = 1; i < words.length && into.complete; i++) {
-    into.pairs.add(`${words[i - 1]} ${words[i]}`).add(`${words[i]} ${words[i - 1]}`);
-    if (into.pairs.size > MAX_READ_PAIRS) into.complete = false;
+function indexTextIntoPairs(text: string, into: { pairs: Set<string>; complete: boolean }, symmetric = false): void {
+  if (!text || !into.complete) return;
+  const { pairs } = into;
+  if (!NON_ASCII_RE.test(text)) {
+    const lower = text.toLowerCase();
+    const len = lower.length;
+    let prev = "";
+    let prevStart = -1;
+    let prevEnd = -1;
+    let i = 0;
+    while (i < len) {
+      const c = lower.charCodeAt(i);
+      if (c < 97 || c > 122) {
+        i += 1;
+        continue;
+      }
+      const start = i;
+      i += 1;
+      while (i < len) {
+        const ch = lower.charCodeAt(i);
+        if ((ch >= 97 && ch <= 122) || ch === 39 || ch === 45) i += 1;
+        else break;
+      }
+      if (i - start <= 1) continue;
+      if (prevStart >= 0) {
+        const singleSpace = prevEnd + 1 === start && lower.charCodeAt(prevEnd) === 32;
+        const before = pairs.size;
+        if (singleSpace) {
+          pairs.add(lower.slice(prevStart, i));
+          if (pairs.size !== before || !symmetric) {
+            const word = lower.slice(start, i);
+            if (!prev) prev = lower.slice(prevStart, prevEnd);
+            if (prev !== word) pairs.add(`${word} ${prev}`);
+            prev = word;
+          } else {
+            prev = "";
+          }
+        } else {
+          const word = lower.slice(start, i);
+          if (!prev) prev = lower.slice(prevStart, prevEnd);
+          pairs.add(`${prev} ${word}`);
+          if ((pairs.size !== before || !symmetric) && prev !== word) pairs.add(`${word} ${prev}`);
+          prev = word;
+        }
+        if (pairs.size > MAX_READ_PAIRS) {
+          into.complete = false;
+          return;
+        }
+      } else {
+        prev = "";
+      }
+      prevStart = start;
+      prevEnd = i;
+    }
+    return;
+  }
+  const normalized = plainText(text);
+  UNICODE_WORD_RE.lastIndex = 0;
+  let prev = "";
+  for (let match = UNICODE_WORD_RE.exec(normalized); match; match = UNICODE_WORD_RE.exec(normalized)) {
+    const word = match[0];
+    if (word.length <= 1) continue;
+    if (prev) {
+      const before = pairs.size;
+      pairs.add(`${prev} ${word}`);
+      if ((pairs.size !== before || !symmetric) && prev !== word) pairs.add(`${word} ${prev}`);
+      if (pairs.size > MAX_READ_PAIRS) {
+        into.complete = false;
+        return;
+      }
+    }
+    prev = word;
   }
 }
 
@@ -320,6 +399,7 @@ function indexTextIntoPairs(text: string, into: { pairs: Set<string>; complete: 
 class LazyReadIndex implements ReadIndex {
   private _pairs = new Set<string>();
   private _complete = true;
+  private _symmetric = true;
   private pendingTexts: string[] = [];
   private pendingSources: Array<() => Iterable<string>> = [];
   private deferredChars = 0;
@@ -373,15 +453,16 @@ class LazyReadIndex implements ReadIndex {
     this.pendingSources = [];
     this.deferredChars = 0;
     const target = { pairs: this._pairs, complete: this._complete };
+    const sym = this._symmetric;
     for (const text of texts) {
       if (!target.complete) break;
-      indexTextIntoPairs(text, target);
+      indexTextIntoPairs(text, target, sym);
     }
     for (const producer of producers) {
       if (!target.complete) break;
       for (const text of producer()) {
         if (!target.complete) break;
-        indexTextIntoPairs(text, target);
+        indexTextIntoPairs(text, target, sym);
       }
     }
     this._complete = target.complete;
@@ -398,6 +479,7 @@ class LazyReadIndex implements ReadIndex {
     this.pendingSources = [];
     this.deferredChars = 0;
     this._pairs = value;
+    this._symmetric = value.size === 0;
   }
 
   get complete(): boolean {

@@ -14,7 +14,7 @@ export function translationInPage(
 
   type Override = {element: HTMLElement; property: string; value: string; priority: string; hadStyle: boolean; applied: string};
 
-  type Block = {pendingMark?: HTMLElement; id: string; element: HTMLElement; segments: Segment[]; output?: HTMLElement; overrides?: Override[]; unplaced?: boolean};
+  type Block = {pendingMark?: HTMLElement; id: string; element: HTMLElement; segments: Segment[]; output?: HTMLElement; overrides?: Override[]; unplaced?: boolean; rank?: number; nearViewport?: boolean};
 
   type Scope = {
     url: string;
@@ -26,9 +26,10 @@ export function translationInPage(
   type State = {
     scope?: Scope;
     token: string; url: string; language: string; mode: TranslationMode; fontSize: number | null; fontFamily: TranslationFont; color: string;
-    next: number; blocks: Map<HTMLElement, Block>; reverted: Map<HTMLElement, number>; observer: MutationObserver;
+    next: number; blocks: Map<HTMLElement, Block>; ownerOf: WeakMap<Text, Block>; reverted: Map<HTMLElement, number>; observer: MutationObserver;
     restore: () => void; markTimer?: ReturnType<typeof setTimeout>;
     pageChanged: () => void; dirty: boolean; scannedAt: number; scanCost: number; skipped: number; controls: number;
+    rankedAtScrollY: number; rankedAtHeight: number;
   };
 
   const looks = (owner?: {mode?: TranslationMode; fontSize?: number | null; fontFamily?: TranslationFont; color?: string}) => ({mode: owner?.mode ?? 'bilingual' as const, fontSize: owner?.fontSize ?? null, fontFamily: owner?.fontFamily ?? 'original' as const, color: owner?.color ?? 'original'});
@@ -51,9 +52,10 @@ export function translationInPage(
   const segmentForNode = (element: HTMLElement, node: Text, index: number): Segment | undefined => {
     const direct = state?.blocks.get(element)?.segments[index];
     if (direct?.node === node) return direct;
-    const owned = record.segmentOf.get(node) as Segment | undefined;
-    if (owned?.node === node && state) {
-      for (const block of state.blocks.values()) if (block.segments.includes(owned)) return owned;
+    const owner = state?.ownerOf.get(node);
+    if (owner && state?.blocks.get(owner.element) === owner) {
+      const owned = record.segmentOf.get(node) as Segment | undefined;
+      if (owned?.node === node) return owned;
     }
     return undefined;
   };
@@ -69,9 +71,51 @@ export function translationInPage(
   const keptButtons = new Set<Element>();
   const buttonKinds = new Map<Element, boolean>();
   const buttonInfo = new Map<Element, { acts: boolean; strong: boolean }>();
+  type ButtonGroup = { buttons: HTMLButtonElement[]; wrappers?: Element[]; inList: boolean; stats?: { strongCount: number; guardedCount: number; hasTwoTimed: boolean } };
+  const containerGroups = new Map<Element, Map<string, ButtonGroup | null>>();
+  const directGroups = new Map<Element, ButtonGroup | null>();
+  const excludedCache = new Map<Element, boolean>();
+  type ParentParagraph = HTMLElement | null | { skippedButton: HTMLButtonElement };
+  const parentParagraphCache = new Map<HTMLElement, ParentParagraph>();
   let scopeRootsOverride: Set<Element> | null | undefined;
   const activeScopeRoots = () => scopeRootsOverride !== undefined ? (scopeRootsOverride ?? undefined) : state?.scope?.roots;
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
+  type AncestorInfo = {
+    excluded: boolean;
+    groupStop: boolean;
+    button: HTMLButtonElement | null;
+    tagged: HTMLElement | null;
+    entry: HTMLElement | null;
+  };
+  const TAGGED_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TD', 'TH', 'BLOCKQUOTE', 'FIGCAPTION', 'DT', 'DD', 'DIV', 'SECTION', 'ARTICLE', 'MAIN']);
+  const GROUP_STOP_ROLES = new Set(['toolbar', 'menubar', 'menu', 'tablist']);
+  const ancestorCache = new Map<Element, AncestorInfo>();
+  const clearScanCaches = () => {
+    buttonKinds.clear();
+    buttonInfo.clear();
+    containerGroups.clear();
+    directGroups.clear();
+    ancestorCache.clear();
+    parentParagraphCache.clear();
+  };
+  const ancestorsOf = (el: Element): AncestorInfo => {
+    const hit = ancestorCache.get(el);
+    if (hit !== undefined) return hit;
+    const base = el.parentElement ? ancestorsOf(el.parentElement) : { excluded: false, groupStop: false, button: null, tagged: null, entry: null };
+    const tag = el.tagName;
+    const role = el.getAttribute('role');
+    const info: AncestorInfo = {
+      excluded: base.excluded || el.matches(excluded),
+      groupStop: base.groupStop || tag === 'FORM' || (role !== null && GROUP_STOP_ROLES.has(role)),
+      button: tag === 'BUTTON' ? (el as HTMLButtonElement) : base.button,
+      tagged: TAGGED_TAGS.has(tag) ? (el as HTMLElement) : base.tagged,
+      entry: tag === 'A' || role === 'button' ? (el as HTMLElement) : base.entry,
+    };
+    ancestorCache.set(el, info);
+    return info;
+  };
+  const isExcluded = (el: Element): boolean => ancestorsOf(el).excluded;
+  const inGroupStop = (el: Element): boolean => ancestorsOf(el).groupStop;
 
   const lineUp = new Map<Element, boolean>();
   const linesUpChildren = (element: Element) => {
@@ -105,7 +149,7 @@ export function translationInPage(
     let node: Node | null;
     while ((node = walker.nextNode())) {
       const text = node as Text, parent = text.parentElement;
-      if (!parent || !/\p{L}/u.test(text.data) || parent.closest(excluded)) continue;
+      if (!parent || !/\p{L}/u.test(text.data) || isExcluded(parent)) continue;
       if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === 'hidden') continue;
       boxes.add(boxInside(parent, button));
       if (boxes.size >= 2) return 2;
@@ -132,9 +176,8 @@ export function translationInPage(
     buttonInfo.set(button, info);
     return info;
   };
-
-  const listGroupOf = (button: HTMLButtonElement): { buttons: HTMLButtonElement[]; wrappers?: Element[]; inList: boolean } | null => {
-    if (button.closest('form,[role="toolbar"],[role="menubar"],[role="menu"],[role="tablist"]')) return null;
+  const listGroupOf = (button: HTMLButtonElement): ButtonGroup | null => {
+    if (inGroupStop(button)) return null;
     const parent = button.parentElement;
     if (!parent) return null;
     const wrapper = parent.matches('li,[role="listitem"]')
@@ -143,28 +186,64 @@ export function translationInPage(
         ? parent
         : null;
     const container = wrapper?.parentElement;
-    if (wrapper && container && !container.closest('form,[role="toolbar"],[role="menubar"],[role="menu"],[role="tablist"]')) {
-      const items = [...container.children].filter(c => c.getClientRects().length > 0);
-      const buttons: HTMLButtonElement[] = [];
-      const wrappers: Element[] = [];
-      let other = 0;
-      for (const item of items) {
-        if (item.tagName !== wrapper.tagName) { if (!item.matches('h1,h2,h3,h4,h5,h6,header')) other++; continue; }
-        const direct = [...item.children].filter((c): c is HTMLButtonElement => c.tagName === 'BUTTON');
-        if (direct.length === 1) { buttons.push(direct[0]!); wrappers.push(item); }
-        else other++;
+    if (wrapper && container && !inGroupStop(container)) {
+      let byTag = containerGroups.get(container);
+      if (!byTag) { byTag = new Map(); containerGroups.set(container, byTag); }
+      if (byTag.has(wrapper.tagName)) {
+        const cached = byTag.get(wrapper.tagName) ?? null;
+        if (cached) return cached;
+      } else {
+        const items = [...container.children].filter(c => c.getClientRects().length > 0);
+        const buttons: HTMLButtonElement[] = [];
+        const wrappers: Element[] = [];
+        let other = 0;
+        for (const item of items) {
+          if (item.tagName !== wrapper.tagName) { if (!item.matches('h1,h2,h3,h4,h5,h6,header')) other++; continue; }
+          const direct = [...item.children].filter((c): c is HTMLButtonElement => c.tagName === 'BUTTON');
+          if (direct.length === 1) { buttons.push(direct[0]!); wrappers.push(item); }
+          else other++;
+        }
+        const built: ButtonGroup | null = buttons.length >= 2 && other === 0
+          ? { buttons, wrappers, inList: container.matches('ol,ul,[role="list"]') }
+          : null;
+        byTag.set(wrapper.tagName, built);
+        if (built) return built;
       }
-      if (buttons.length >= 2 && other === 0) return { buttons, wrappers, inList: container.matches('ol,ul,[role="list"]') };
     }
     if (parent !== document.body) {
+      if (directGroups.has(parent)) return directGroups.get(parent) ?? null;
       const visible = [...parent.children].filter(c => c.getClientRects().length > 0);
       const buttons = visible.filter((c): c is HTMLButtonElement => c.tagName === 'BUTTON');
       const nonButtons = visible.filter(c => c.tagName !== 'BUTTON');
-      if (buttons.length >= 2 && nonButtons.every(c => c.matches('h1,h2,h3,h4,h5,h6,header'))) {
-        return { buttons, inList: parent.matches('ol,ul,[role="list"]') };
-      }
+      const built: ButtonGroup | null = buttons.length >= 2 && nonButtons.every(c => c.matches('h1,h2,h3,h4,h5,h6,header'))
+        ? { buttons, inList: parent.matches('ol,ul,[role="list"]') }
+        : null;
+      directGroups.set(parent, built);
+      return built;
     }
     return null;
+  };
+
+  const groupStatsOf = (group: ButtonGroup) => {
+    if (group.stats) return group.stats;
+    let strongCount = 0;
+    let guardedCount = 0;
+    for (const sibling of group.buttons) {
+      const sibInfo = inspectButton(sibling);
+      if (sibInfo.acts) guardedCount++;
+      else if (sibInfo.strong) strongCount++;
+    }
+    let hasTwoTimed = false;
+    if (guardedCount === 0 && strongCount < 2 && !(group.inList && strongCount >= 1) && group.wrappers) {
+      let timed = 0;
+      const untouchedPage = !state && !record.used;
+      for (const w of group.wrappers) {
+        if (untouchedPage && !(w.textContent ?? '').includes(':')) continue;
+        if (hasChapterTimestamp(record.shownText(w, excluded)) && ++timed >= 2) { hasTwoTimed = true; break; }
+      }
+    }
+    group.stats = { strongCount, guardedCount, hasTwoTimed };
+    return group.stats;
   };
 
   // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. Sibling short entries in a reading list or an explicitly targeted list are translated while guarded controls stay intact.
@@ -180,18 +259,9 @@ export function translationInPage(
       } else {
         const group = listGroupOf(button);
         if (group) {
-          let strongCount = 0;
-          let guardedCount = 0;
-          for (const sibling of group.buttons) {
-            const sibInfo = inspectButton(sibling);
-            if (sibInfo.acts) guardedCount++;
-            else if (sibInfo.strong) strongCount++;
-          }
-          const timedWrappers = group.wrappers
-            ? group.wrappers.filter(w => hasChapterTimestamp(record.shownText(w, excluded))).length
-            : 0;
+          const { strongCount, guardedCount, hasTwoTimed } = groupStatsOf(group);
           const insideTargetRoot = !!roots && [...roots].some(root => containsAcrossShadow(root, button));
-          content = (guardedCount === 0 && (strongCount >= 2 || (group.inList && strongCount >= 1) || timedWrappers >= 2 || insideTargetRoot))
+          content = (guardedCount === 0 && (strongCount >= 2 || (group.inList && strongCount >= 1) || hasTwoTimed || insideTargetRoot))
             || (strongCount >= 3 && strongCount >= guardedCount * 3);
         }
       }
@@ -216,25 +286,45 @@ export function translationInPage(
     return false;
   };
 
-  const taggedOf = (parent: HTMLElement) => (parent.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd,div,section,article,main') ?? parent) as HTMLElement;
+  const taggedOf = (parent: HTMLElement) => ancestorsOf(parent).tagged ?? parent;
+
+  const resolveParentParagraph = (parent: HTMLElement): ParentParagraph => {
+    const hit = parentParagraphCache.get(parent);
+    if (hit !== undefined) return hit;
+    let resolved: ParentParagraph = null;
+    const anc = ancestorsOf(parent);
+    if (!anc.excluded && parent.getClientRects().length > 0 && getComputedStyle(parent).visibility !== 'hidden') {
+      const button = anc.button;
+      if (button && !isContentButton(button)) {
+        resolved = { skippedButton: button };
+      } else {
+        const tagged = anc.tagged ?? parent;
+        if (button && tagged !== button && tagged.contains(button)) {
+          resolved = boxInside(parent, button);
+        } else {
+          const entry = anc.entry;
+          if (entry && tagged !== entry && tagged.contains(entry) && !/^(?:inline|contents|ruby)/.test(getComputedStyle(entry).display)) {
+            resolved = linesUpChildren(entry) ? boxInside(parent, entry) : entry;
+          } else {
+            resolved = linesUpChildren(tagged) ? boxInside(parent, tagged) : tagged;
+          }
+        }
+      }
+    }
+    parentParagraphCache.set(parent, resolved);
+    return resolved;
+  };
 
   // WHY: a translation added to a flex or grid box becomes one more column in it, so each column is its own paragraph; text in a button or block-level clickable entry stays in that entry and keeps its click.
   const paragraphOf = (text: Text): HTMLElement | null => {
     const parent = text.parentElement;
-
-    if (!parent || !text.data.length || parent.closest(excluded)) return null;
-    if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === 'hidden') return null;
-    const button = parent.closest('button');
-
-    if (button && !isContentButton(button)) { if (/\p{L}/u.test(text.data)) keptButtons.add(button); return null; }
-    const tagged = taggedOf(parent);
-
-    if (button && tagged !== button && tagged.contains(button)) return boxInside(parent, button);
-    const entry = parent.closest<HTMLElement>('a,[role="button"]');
-    if (entry && tagged !== entry && tagged.contains(entry) && !/^(?:inline|contents|ruby)/.test(getComputedStyle(entry).display)) {
-      return linesUpChildren(entry) ? boxInside(parent, entry) : entry;
+    if (!parent || !text.data.length) return null;
+    const owner = resolveParentParagraph(parent);
+    if (owner && 'skippedButton' in owner) {
+      if (/\p{L}/u.test(text.data)) keptButtons.add(owner.skippedButton);
+      return null;
     }
-    return linesUpChildren(tagged) ? boxInside(parent, tagged) : tagged;
+    return owner;
   };
 
   const readParagraphs = (root: Node = document.body, includeShadow = false) => {
@@ -340,7 +430,10 @@ export function translationInPage(
 
     if (block.output || block.segments.some(s => s.translation !== undefined && s.node.data === s.translation)) mutated = true;
 
-    for (const s of block.segments) if (s.translation !== undefined && s.node.data === s.translation) s.node.data = s.original;
+    for (const s of block.segments) {
+      if (s.translation !== undefined && s.node.data === s.translation) s.node.data = s.original;
+      if (state?.ownerOf.get(s.node) === block) state.ownerOf.delete(s.node);
+    }
     block.output?.remove();
     block.output = undefined;
     restoreLook(block);
@@ -429,6 +522,30 @@ export function translationInPage(
     return { raw, kind: 'selector', selector: trimmed };
   });
 
+  const collectScopedGroups = (targetEntries: ReadonlyArray<{ element: Element }>, hasQuotes: boolean) => {
+    // WHY: when only explicit element targets are requested (no text quotes), scanning full document.body wastes >100ms on large pages for paragraphs outside the target subtrees.
+    const groups = hasQuotes ? readParagraphs() : new Map<HTMLElement, Text[]>();
+    const scannedScopedRoots = new Set<Node>();
+    for (const { element: targetEl } of targetEntries) {
+      const rootNode = targetEl.getRootNode();
+      const scanRoot: Node = rootNode.nodeType === 11 ? rootNode : targetEl;
+      if (scannedScopedRoots.has(scanRoot)) continue;
+      scannedScopedRoots.add(scanRoot);
+      for (const [el, nodes] of readParagraphs(scanRoot, true)) {
+        const existing = groups.get(el);
+        if (!existing || (!hasQuotes && scanRoot.nodeType === 1 && containsAcrossShadow(scanRoot as Element, el))) {
+          groups.set(el, nodes);
+        } else if (!hasQuotes) {
+          const seen = new Set(existing);
+          for (const node of nodes) {
+            if (!seen.has(node)) { existing.push(node); seen.add(node); }
+          }
+        }
+      }
+    }
+    return groups;
+  };
+
   const resolveScope = () => {
     if (!command.scope) return undefined;
     if (new URL(command.scope.url).href !== location.href) throw new Error('原文对应的网址已变化，未翻译页面。');
@@ -438,28 +555,20 @@ export function translationInPage(
     const targetEntries = targetSpecs.map(spec => ({ raw: spec.raw, element: resolveScopeTarget(spec) }));
     const roots = targetEntries.length ? new Set(targetEntries.map(entry => entry.element)) : undefined;
     scopeRootsOverride = roots ?? null;
-    buttonKinds.clear();
-    buttonInfo.clear();
+    clearScanCaches();
     keptButtons.clear();
 
     const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
-    const groups = readParagraphs();
-    const scannedScopedRoots = new Set<Node>();
-    for (const { element: targetEl } of targetEntries) {
-      const rootNode = targetEl.getRootNode();
-      const scanRoot: Node = rootNode.nodeType === 11 ? rootNode : targetEl;
-      if (scannedScopedRoots.has(scanRoot)) continue;
-      scannedScopedRoots.add(scanRoot);
-      for (const [el, nodes] of readParagraphs(scanRoot, true)) if (!groups.has(el)) groups.set(el, nodes);
-    }
+    const hasQuotes = Boolean(command.scope.quotes?.length);
+    const groups = collectScopedGroups(targetEntries, hasQuotes);
     const paragraphs = [...groups].map(([element, nodes]) => ({
-      element, nodes, text: normalize(nodes.map((node, index) => original(element, node, index)).join('')),
+      element, nodes, text: hasQuotes ? normalize(nodes.map((node, index) => original(element, node, index)).join('')) : '',
     }));
     const scope: Scope = { url: location.href, targets: new Map(), ...(roots ? { roots } : {}) };
     const oversizedElements = new Set<HTMLElement>();
 
     for (const { raw, element: targetEl } of targetEntries) {
-      if (targetEl.closest(excluded)) throw new Error(`目标元素 ${raw} 属于输入框或代码区，不在页面上翻译。`);
+      if (isExcluded(targetEl)) throw new Error(`目标元素 ${raw} 属于输入框或代码区，不在页面上翻译。`);
       const matched: Array<{ element: HTMLElement; nodes: Text[] }> = [];
       for (const p of paragraphs) {
         if (containsAcrossShadow(targetEl, p.element)) {
@@ -472,6 +581,8 @@ export function translationInPage(
         }
       }
       if (!matched.length) {
+        const enclosingButton = targetEl.closest('button');
+        if (enclosingButton && !isContentButton(enclosingButton)) keptButtons.add(enclosingButton);
         const isButton = targetEl.matches('button') || [...keptButtons].some(btn => containsAcrossShadow(targetEl, btn) || containsAcrossShadow(btn, targetEl));
         throw new Error(isButton ? `目标元素 ${raw} 是操作按钮，不在页面上翻译。` : `目标元素 ${raw} 中没有可翻译的文字，未翻译页面。`);
       }
@@ -545,6 +656,7 @@ export function translationInPage(
   };
   const scope = resolveScope();
   scopeRootsOverride = undefined;
+  clearScanCaches();
   if (command.action === 'begin' && !scope) dropManual();
 
   if (command.action === 'begin' && state && command.language && state.language !== command.language) { clear(); state = undefined; }
@@ -559,8 +671,9 @@ export function translationInPage(
     state = {
       token: newToken(), url: documentUrl(), language: command.language ?? '简体中文',
       ...looks(command), next: 0,
-      blocks: new Map(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
+      blocks: new Map(), ownerOf: new WeakMap(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
       pageChanged: () => {}, dirty: true, scannedAt: 0, scanCost: 0, skipped: 0, controls: 0,
+      rankedAtScrollY: NaN, rankedAtHeight: -1,
     };
     const owned = state;
     state.restore = () => { clearTimeout(owned.markTimer); owned.observer.disconnect();
@@ -775,19 +888,23 @@ export function translationInPage(
 
       if (tooLarge(nodes) || (current.reverted.get(element) ?? 0) >= 2) { skipped++; continue; }
 
-      // WHY: narrower/broader scope overlapping an already-translated block must restore and release the old owner first so original text is preserved.
-      const nodeSet = new Set(nodes);
-      for (const [otherElement, otherBlock] of [...current.blocks]) {
-        if (otherElement !== element && otherBlock.segments.some(s => nodeSet.has(s.node))) {
+      // WHY: narrower/broader scope overlapping an already-translated block must restore and release the old owner first so original text is preserved; WeakMap lookup avoids O(B^2) Map cloning across thousands of blocks.
+      for (const node of nodes) {
+        const otherBlock = current.ownerOf.get(node);
+        if (otherBlock && otherBlock.element !== element && current.blocks.get(otherBlock.element) === otherBlock) {
           undo(otherBlock);
-          current.blocks.delete(otherElement);
+          current.blocks.delete(otherBlock.element);
         }
       }
 
       const id = String(++current.next);
       const segments = nodes.map((node, i) => ({id: `${id}:${i}`, node, original: node.data}));
-      for (const segment of segments) record.segmentOf.set(segment.node, segment);
-      current.blocks.set(element, {id, element, segments});
+      const created: Block = {id, element, segments};
+      for (const segment of segments) {
+        record.segmentOf.set(segment.node, segment);
+        current.ownerOf.set(segment.node, created);
+      }
+      current.blocks.set(element, created);
     }
 
     for (const [element, block] of current.blocks) if (inScope(element) && !groups.has(element)) { undo(block); current.blocks.delete(element); }
@@ -797,11 +914,13 @@ export function translationInPage(
   };
   const scanPage = () => {
     const startedAt = performance.now();
+    clearScanCaches();
     record.notePageText();
     keptButtons.clear();
     current.skipped = syncBlocks() + (current.scope?.skipped ?? 0);
     current.controls = scopedGroups ? 0 : keptButtons.size;
     current.dirty = false;
+    current.rankedAtHeight = -1;
     current.scannedAt = performance.now();
     current.scanCost = current.scannedAt - startedAt;
   };
@@ -817,11 +936,21 @@ export function translationInPage(
 
   let eligible = eligibleBlocks();
   let pending = untranslated(eligible);
-  const priority = (b: Block) => { const d = fromViewport(b.element); return d < innerHeight * 2 ? d : b.segments.length > 12 || b.segments.reduce((n, s) => n + s.original.length, 0) > 1000 ? innerHeight * 2 : innerHeight * 2 + d; };
+  let measuredViewportThisCall = false;
   const nearestFirst = () => {
     if (command.action === 'apply') return;
-    const rank = new Map(pending.map(b => [b, priority(b)]));
-    pending.sort((a, b) => rank.get(a)! - rank.get(b)!);
+    const sy = typeof scrollY === 'number' ? scrollY : 0;
+    if (current.rankedAtScrollY !== sy || current.rankedAtHeight !== innerHeight || pending.some(b => b.rank === undefined)) {
+      measuredViewportThisCall = true;
+      for (const b of pending) {
+        const d = fromViewport(b.element);
+        b.nearViewport = d < innerHeight * 2;
+        b.rank = b.nearViewport ? d : b.segments.length > 12 || b.segments.reduce((n, s) => n + s.original.length, 0) > 1000 ? innerHeight * 2 : innerHeight * 2 + d;
+      }
+      current.rankedAtScrollY = sy;
+      current.rankedAtHeight = innerHeight;
+    }
+    pending.sort((a, b) => a.rank! - b.rank!);
   };
   nearestFirst();
 
@@ -854,21 +983,27 @@ export function translationInPage(
 
     return nextBatch();
   };
-  const blocks: TranslationReceipt['blocks'] = checkedBatch().map(block => ({id: block.id, segments: block.segments.map(s => ({id: s.id, text: s.original}))}));
+  const pickedBlocks = checkedBatch();
+  const blocks: TranslationReceipt['blocks'] = pickedBlocks.map(block => ({id: block.id, segments: block.segments.map(s => ({id: s.id, text: s.original}))}));
 
-  if (command.action === 'begin' || command.action === 'collect' || command.action === 'apply') {
-    const unmarked = command.action === 'apply' ? [] : pending.filter(block => !block.pendingMark?.isConnected && !linesUpChildren(block.element));
-    for (const block of unmarked) {
-      if (!document.getElementById('sideagent-translation-style')) {
-        const style = document.createElement('style'); style.id = 'sideagent-translation-style';
-        style.textContent = '@keyframes sideagent-translation-wait{from{background-position:200% 0}to{background-position:0 0}}@media (prefers-reduced-motion:reduce){[data-bys-translation="pending"]{animation:none!important}}';
-        (document.head ?? document.documentElement).append(style);
+  const syncPendingMarks = () => {
+    if (command.action !== 'begin' && command.action !== 'collect' && command.action !== 'apply') return;
+    // WHY: inserting thousands of animated skeleton spans across offscreen viewports (or mutating offscreen blocks on every collect right before apply) forces repeated full-document synchronous layout reflows; mark all blocks on short pages and near-viewport blocks whenever scanned or scrolled on huge pages.
+    if (command.action === 'begin' || measuredViewportThisCall) {
+      const markAll = pending.length <= 64;
+      const unmarked = pending.filter(block => (markAll || block.nearViewport) && !block.pendingMark?.isConnected && !linesUpChildren(block.element));
+      for (const block of unmarked) {
+        if (!document.getElementById('sideagent-translation-style')) {
+          const style = document.createElement('style'); style.id = 'sideagent-translation-style';
+          style.textContent = '@keyframes sideagent-translation-wait{from{background-position:200% 0}to{background-position:0 0}}@media (prefers-reduced-motion:reduce){[data-bys-translation="pending"]{animation:none!important}}';
+          (document.head ?? document.documentElement).append(style);
+        }
+
+        const mark = document.createElement('span');
+        mark.dataset.bysTranslation = 'pending'; mark.setAttribute('aria-hidden', 'true');
+        mark.style.cssText = 'display:block;height:0.6em;width:min(78%,36em);margin-block:0.45em 0.55em;border-radius:999px;background:linear-gradient(90deg,rgba(107,140,199,.22),rgba(107,140,199,.07),rgba(107,140,199,.22));background-size:200% 100%;animation:sideagent-translation-wait 1.4s linear infinite;pointer-events:none;';
+        block.element.append(mark); block.pendingMark = mark; mutated = true;
       }
-
-      const mark = document.createElement('span');
-      mark.dataset.bysTranslation = 'pending'; mark.setAttribute('aria-hidden', 'true');
-      mark.style.cssText = 'display:block;height:0.6em;width:min(78%,36em);margin-block:0.45em 0.55em;border-radius:999px;background:linear-gradient(90deg,rgba(107,140,199,.22),rgba(107,140,199,.07),rgba(107,140,199,.22));background-size:200% 100%;animation:sideagent-translation-wait 1.4s linear infinite;pointer-events:none;';
-      block.element.append(mark); block.pendingMark = mark; mutated = true;
     }
 
     clearTimeout(current.markTimer);
@@ -876,7 +1011,8 @@ export function translationInPage(
     current.markTimer = setTimeout(() => {
       for (const b of owned.blocks.values()) unmark(b);
     }, 185_000);
-  }
+  };
+  syncPendingMarks();
 
   const unplaced = eligible.filter(b => b.unplaced).length;
   const keptLabels = () => current.controls ? {controls: current.controls} : {};

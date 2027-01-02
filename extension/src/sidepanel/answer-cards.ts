@@ -1,4 +1,4 @@
-import { resolveDiagramCite, replaceProseCites, type AnswerSourceMap } from "../../../shared/answer-source.js";
+import { resolveDiagramCite, replaceProseCites, type AnswerSource, type AnswerSourceMap } from "../../../shared/answer-source.js";
 import { extractContextTokens, isStrongNumber } from "../../../shared/citation-match.js";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
@@ -117,7 +117,7 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
         return keyed(key(j), s.late ? `<div class="gc-sketch gc-ph" aria-hidden="true">${BAR.repeat(3)}${html ? `<div class="gc-sketch gc-sketch-late">${html}</div>` : ""}</div>` : `<div class="gc-sketch"${s.kind ? ` data-sketch="${s.kind}"` : ""}>${html}</div>`);
       }).join("")}${sketchNotesHtml(b, `b${i}`)}</div>`;
     case "diagram": {
-      const cites = Object.entries(b.cites).flatMap(([node, cite]) => { const value = resolveDiagramCite(cite, sources); return value ? [[node, value] as const] : []; });
+      const cites = Object.entries(b.cites).flatMap(([node, cite]) => { const value = resolveDiagramCiteCached(cite, sources); return value ? [[node, value] as const] : []; });
       const missing = Object.keys(b.cites).length - cites.length + (b.stray ?? 0);
       const list = cites.length ? `<ul class="gc-cites" hidden>${cites.map(([node, c]) => `<li data-node="${esc(node)}" data-from="${esc(c.from)}" data-source-url="${esc(c.url ?? "")}" data-anchor="${esc(c.anchor)}" data-before="${esc(c.before)}" data-near="${esc(c.near)}">${esc(c.text)}</li>`).join("")}</ul><div class="gc-diagram-hint gc-diagram-action">点方块看原文</div><div class="gc-quote" hidden><div class="gc-quote-from"></div><q></q>${cites.some(([, c]) => c.url) ? '<div><a class="gc-source-link" hidden target="_blank" rel="noopener noreferrer">查看原文</a></div>' : ""}</div>` : "";
 
@@ -364,47 +364,211 @@ function openCite(node: SVGElement, event: Event): void {
 }
 
 const VALID_REF_ID = /^[A-Za-z_][\w-]*$/;
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+const BYTE_HEX = Array.from({ length: 256 }, (_, b) => b.toString(16).padStart(2, "0"));
+const NONCE_POOL = new Uint8Array(256 * 16);
+let noncePoolOffset = NONCE_POOL.length;
+
+function nextNonce(): string {
+  if (noncePoolOffset + 16 > NONCE_POOL.length) {
+    crypto.getRandomValues(NONCE_POOL);
+    noncePoolOffset = 0;
+  }
+  let out = "";
+
+  for (let i = 0; i < 16; i += 1) out += BYTE_HEX[NONCE_POOL[noncePoolOffset + i]!]!;
+  noncePoolOffset += 16;
+
+  return out;
+}
+
+type ResolvedDiagramCite = ReturnType<typeof resolveDiagramCite>;
+type SourceCiteCache = { text: string; from: string; byAnchor: Map<string, ResolvedDiagramCite> };
+
+const MAX_CACHED_ANCHORS_PER_SOURCE = 512;
+const sourceCiteCache = new WeakMap<AnswerSource, SourceCiteCache>();
+
+function resolveDiagramCiteCached(cite: { source: string; anchor: string }, sources?: AnswerSourceMap): ResolvedDiagramCite {
+  const src = sources?.get(cite.source);
+
+  if (!src) return undefined;
+  let entry = sourceCiteCache.get(src);
+
+  if (!entry || entry.text !== src.text || entry.from !== src.from) {
+    entry = { text: src.text, from: src.from, byAnchor: new Map() };
+    sourceCiteCache.set(src, entry);
+  }
+  const key = cite.anchor.trim();
+
+  if (entry.byAnchor.has(key)) return entry.byAnchor.get(key);
+  const resolved = resolveDiagramCite(cite, sources);
+
+  if (entry.byAnchor.size >= MAX_CACHED_ANCHORS_PER_SOURCE) entry.byAnchor.clear();
+  entry.byAnchor.set(key, resolved);
+
+  return resolved;
+}
 
 function encodeRefTokenId(id: string): string {
-  return Array.from(new TextEncoder().encode(id), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  let ascii = "";
+
+  for (let i = 0; i < id.length; i += 1) {
+    const code = id.charCodeAt(i);
+
+    if (code >= 128) {
+      const bytes = TEXT_ENCODER.encode(id);
+      let out = "";
+
+      for (let j = 0; j < bytes.length; j += 1) out += BYTE_HEX[bytes[j]!]!;
+
+      return out;
+    }
+    ascii += BYTE_HEX[code]!;
+  }
+
+  return ascii;
+}
+
+function lowerHexNibble(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 97 && code <= 102) return code - 87;
+
+  return -1;
 }
 
 function decodeRefTokenId(hex: string): string | null {
-  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) return null;
-  const bytes = new Uint8Array(hex.length / 2);
+  if (!hex || hex.length % 2 !== 0) return null;
+  const len = hex.length >> 1;
+  let ascii = "";
 
-  for (let i = 0; i < bytes.length; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  for (let i = 0; i < len; i += 1) {
+    const hi = lowerHexNibble(hex.charCodeAt(i * 2));
+    const lo = lowerHexNibble(hex.charCodeAt(i * 2 + 1));
 
-  return new TextDecoder().decode(bytes);
+    if (hi < 0 || lo < 0) return null;
+    const byte = (hi << 4) | lo;
+
+    if (byte >= 128) {
+      const bytes = new Uint8Array(len);
+
+      for (let k = 0; k < i; k += 1) bytes[k] = ascii.charCodeAt(k);
+      bytes[i] = byte;
+      for (let k = i + 1; k < len; k += 1) {
+        const h2 = lowerHexNibble(hex.charCodeAt(k * 2));
+        const l2 = lowerHexNibble(hex.charCodeAt(k * 2 + 1));
+
+        if (h2 < 0 || l2 < 0) return null;
+        bytes[k] = (h2 << 4) | l2;
+      }
+
+      return TEXT_DECODER.decode(bytes);
+    }
+    ascii += String.fromCharCode(byte);
+  }
+
+  return ascii;
+}
+
+function isDigitRange(text: string, start: number, end: number): boolean {
+  if (start >= end) return false;
+  for (let i = start; i < end; i += 1) {
+    const c = text.charCodeAt(i);
+
+    if (c < 48 || c > 57) return false;
+  }
+
+  return true;
+}
+
+function restoreRefTokens(html: string, nonce: string): string {
+  const prefix = `bysref${nonce}x`;
+  const suffix = `x${nonce}end`;
+  let cursor = 0;
+  let out = "";
+
+  for (;;) {
+    const hit = html.indexOf(prefix, cursor);
+
+    if (hit < 0) return cursor === 0 ? html : out + html.slice(cursor);
+    const idStart = hit + prefix.length;
+    const xPos = html.indexOf("x", idStart);
+    const endPos = xPos > idStart ? html.indexOf(suffix, xPos + 1) : -1;
+
+    if (endPos >= 0) {
+      const id = decodeRefTokenId(html.slice(idStart, xPos));
+      const value = id !== null ? html.slice(xPos + 1, endPos) : "";
+
+      if (id !== null && !value.includes("<")) {
+        out += html.slice(cursor, hit) + (VALID_REF_ID.test(id) ? `<span data-gc-ref="${esc(id)}">${value}</span>` : html.slice(hit, endPos + suffix.length));
+        cursor = endPos + suffix.length;
+        continue;
+      }
+    }
+    out += html.slice(cursor, idStart);
+    cursor = idStart;
+  }
+}
+
+function restoreCiteTokens(html: string, nonce: string, proseCiteHtml: readonly string[]): string {
+  const prefix = `byscite${nonce}x`;
+  const suffix = `x${nonce}end`;
+  let cursor = 0;
+  let out = "";
+
+  for (;;) {
+    const hit = html.indexOf(prefix, cursor);
+
+    if (hit < 0) return cursor === 0 ? html : out + html.slice(cursor);
+    const idxStart = hit + prefix.length;
+    const endPos = html.indexOf(suffix, idxStart);
+
+    if (endPos > idxStart && isDigitRange(html, idxStart, endPos)) {
+      const item = proseCiteHtml[Number(html.slice(idxStart, endPos))];
+
+      out += html.slice(cursor, hit) + (item ?? html.slice(hit, endPos + suffix.length));
+      cursor = endPos + suffix.length;
+      continue;
+    }
+    out += html.slice(cursor, idxStart);
+    cursor = idxStart;
+  }
 }
 
 export function renderAnswerHtml(text: string, renderProse: (markdown: string) => string, sources?: AnswerSourceMap): string {
-  const parts = splitAnswer(text);
+  const spans = cardSpans(text);
+  const parts = splitAnswer(text, spans);
   const cards = parts.flatMap((p) => ("card" in p && p.card ? [p.card] : []));
-  const nonce = crypto.randomUUID().replace(/-/g, "");
-  const bold = (value: string, id: string) => `**bysref${nonce}x${encodeRefTokenId(id)}x${value}x${nonce}end**`;
-  const ref = new RegExp(`bysref${nonce}x([0-9a-f]+)x([^<]*?)x${nonce}end`, "g");
+  let nonce = "";
+  let hasRefTokens = false;
+  const tokenNonce = () => (nonce ||= nextNonce());
+  const bold = (value: string, id: string) => {
+    hasRefTokens = true;
+    const n = tokenNonce();
+
+    return `**bysref${n}x${encodeRefTokenId(id)}x${value}x${n}end**`;
+  };
   const proseCiteHtml: string[] = [];
-  const citeTokenRe = new RegExp(`byscite${nonce}x(\\d+)x${nonce}end`, "g");
-  const linkable = (cite: { source: string; anchor: string }) => !!resolveDiagramCite(cite, sources)?.url;
+  const linkable = (cite: { source: string; anchor: string }) => !!resolveDiagramCiteCached(cite, sources)?.url;
   const prepareProse = (prose: string) => replaceProseCites(resolveProse(prose, cards, bold), ({ source, anchor, label, words, mark }) => {
-    const resolved = resolveDiagramCite({ source, anchor }, sources);
+    const resolved = resolveDiagramCiteCached({ source, anchor }, sources);
+
     if (!resolved?.url || !resolved.anchor) return words;
     const title = esc(`回原页核对：${resolved.text}`);
     const idx = proseCiteHtml.push(
       `<span class="prose-cite${mark ? " cite-mark" : ""}" role="button" tabindex="0" data-cite-url="${esc(resolved.url)}" data-cite-anchor="${esc(resolved.anchor)}" data-cite-before="${esc(resolved.before ?? "")}" data-cite-near="${esc(resolved.near ?? "")}" title="${title}"${mark ? ` aria-label="${title}"` : ""}>${esc(label)}</span>`,
     ) - 1;
-    return `byscite${nonce}x${idx}x${nonce}end`;
+    const n = tokenNonce();
+
+    return `byscite${n}x${idx}x${n}end`;
   }, linkable);
-  const restoreTokens = (html: string) => html
-    .replace(ref, (all, hexId: string, value: string) => {
-      const id = decodeRefTokenId(hexId);
+  const restoreTokens = (html: string) => {
+    if (!nonce) return html;
+    const withRefs = hasRefTokens ? restoreRefTokens(html, nonce) : html;
 
-      return id && VALID_REF_ID.test(id) ? `<span data-gc-ref="${esc(id)}">${value}</span>` : all;
-    })
-    .replace(citeTokenRe, (all, rawIdx: string) => proseCiteHtml[Number(rawIdx)] ?? all);
+    return proseCiteHtml.length > 0 ? restoreCiteTokens(withRefs, nonce, proseCiteHtml) : withRefs;
+  };
 
-  const spans = cardSpans(text);
   let spanAt = 0;
   const occurrences = new Map<string, number>();
 
