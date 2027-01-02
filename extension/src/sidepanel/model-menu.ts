@@ -49,6 +49,15 @@ const RESET_ICON = svg('<path d="M4 9a8 8 0 1 1 0 6M4 4v5h5"/>', 15, 2);
 
 const CHECK = svg('<path d="M20 6 9 17l-5-5"/>', 16, 2.2);
 
+function buildFixedPowerPanel(level: string | undefined): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "mm-power mm-power-fixed";
+  box.innerHTML = `<div class="mm-power-head"><div class="mm-power-title"><span class="mm-power-caption">思考强度</span>${level ? `<span class="mm-power-sep" aria-hidden="true">·</span><span class="mm-power-level"></span>` : ""}</div><span class="mm-power-fixed-note"></span></div>`;
+  if (level) box.querySelector(".mm-power-level")!.textContent = level;
+  box.querySelector(".mm-power-fixed-note")!.textContent = level ? "固定档位" : "不支持调节";
+  return box;
+}
+
 function buildPowerPanel(
   thinking: NonNullable<ModelOption["thinking"]>,
   level: ThinkingLevel,
@@ -285,7 +294,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     const option = currentOption();
     const thinking = option?.thinking;
     const hasPower = Boolean(option && thinking && thinking.levels.length >= 2);
-    const limit = hasPower ? FIRST_LEVEL_MIN : FIRST_LEVEL_MAX;
+    const limit = option ? FIRST_LEVEL_MIN : FIRST_LEVEL_MAX;
     const entries: HTMLElement[] = firstLevel().slice(0, limit).map(mainRow);
     if (models.length > entries.length) {
       const more = document.createElement("button");
@@ -304,8 +313,15 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     menuList.setAttribute("aria-label", "切换模型");
     menuList.replaceChildren(...entries);
 
-    if (!hasPower || !thinking) {
+    if (!option) {
       main.replaceChildren(menuList);
+      return;
+    }
+
+    if (!hasPower || !thinking) {
+      const fixedValue = thinking?.levels[0];
+      const fixedLabel = fixedValue && fixedValue !== "off" ? (LEVEL[fixedValue] ?? fixedValue) : undefined;
+      main.replaceChildren(buildFixedPowerPanel(fixedLabel), document.createElement("hr"), menuList);
       return;
     }
     const level = shownLevel() ?? thinking.default;
