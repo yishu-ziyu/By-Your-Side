@@ -78,9 +78,9 @@ export function toolText(text: string, streaming = false): boolean {
 
 class StreamToolTextScanner {
   prev = "";
-  private tail = "";
-  private tailOpenerFrom = 0;
-  private tailLeadIdx = -1;
+  private lineStart = 0;
+  private openerScanPos = 0;
+  private lineLeadPos = -1;
   private fence = "";
   private seenOpener = false;
   private violated = false;
@@ -88,18 +88,21 @@ class StreamToolTextScanner {
 
   reset(): void {
     this.prev = "";
-    this.tail = "";
-    this.tailOpenerFrom = 0;
-    this.tailLeadIdx = -1;
+    this.lineStart = 0;
+    this.openerScanPos = 0;
+    this.lineLeadPos = -1;
     this.fence = "";
     this.seenOpener = false;
     this.violated = false;
     this.lastResult = false;
   }
 
-  private commitCompletedLine(line: string, openerFrom = 0, leadIdx = -1): void {
-    if (!this.seenOpener && lineHasCallOpenerFrom(line, openerFrom)) this.seenOpener = true;
-    const trimmed = leadIdx >= 0 ? (leadIdx === 0 ? line : line.slice(leadIdx)) : line.trimStart();
+  private commitLineRange(text: string, start: number, end: number, openerFrom: number, leadPos: number): void {
+    const line = text.slice(start, end);
+    if (!this.seenOpener && lineHasCallOpenerFrom(line, Math.max(0, openerFrom - start))) {
+      this.seenOpener = true;
+    }
+    const trimmed = leadPos >= start && leadPos < end ? text.slice(leadPos, end) : line.trimStart();
     if (!trimmed) return;
     const c0 = trimmed.charCodeAt(0);
     const mark = c0 === 0x60 || c0 === 0x7e ? FENCE_MARK.exec(trimmed)?.[0] : undefined;
@@ -116,44 +119,36 @@ class StreamToolTextScanner {
     }
   }
 
-  private appendToTail(piece: string): boolean {
-    if (!piece) return this.evaluateTail();
-    const prevLen = this.tail.length;
-    const tail = prevLen === 0 ? piece : this.tail + piece;
-    this.tail = tail;
-    if (this.tailLeadIdx < 0) {
+  private advanceOpenTail(text: string, appendedFrom: number, piece: string): boolean {
+    if (this.lineLeadPos < 0 && piece.length > 0) {
       const trimmedPiece = piece.trimStart();
       if (trimmedPiece.length > 0) {
-        this.tailLeadIdx = prevLen + (piece.length - trimmedPiece.length);
+        this.lineLeadPos = appendedFrom + (piece.length - trimmedPiece.length);
       }
     }
     if (!this.seenOpener) {
-      if (lineHasCallOpenerFrom(tail, this.tailOpenerFrom)) {
+      // WHY: 直接在已由前缀校验拍平的 text 上从 openerScanPos 扫描，避免拼接次级 ConsString 引发逐字符爬树退化。
+      if (lineHasCallOpenerFrom(text, Math.max(this.lineStart, this.openerScanPos))) {
         this.seenOpener = true;
       } else {
-        this.tailOpenerFrom = Math.max(0, tail.length - MAX_OPENER_OVERLAP);
+        this.openerScanPos = Math.max(this.lineStart, text.length - MAX_OPENER_OVERLAP);
       }
     }
-    return this.evaluateTail();
-  }
-
-  private evaluateTail(): boolean {
-    const lead = this.tailLeadIdx;
+    const lead = this.lineLeadPos;
     if (lead < 0) return (this.lastResult = false);
-    const tail = this.tail;
-    const c0 = tail.charCodeAt(lead);
+    const c0 = text.charCodeAt(lead);
     if (c0 !== 0x5b && c0 !== 0x3c) return (this.lastResult = false);
     if (!this.seenOpener) {
-      return (this.lastResult = matchesCallOpenerPrefixAt(tail, lead));
+      return (this.lastResult = matchesCallOpenerPrefixAt(text, lead));
     }
     if (this.fence) return (this.lastResult = false);
     if (c0 === 0x3c) {
-      return (this.lastResult = matchesCallTagAt(tail, lead) || matchesCallOpenerPrefixAt(tail, lead));
+      return (this.lastResult = matchesCallTagAt(text, lead) || matchesCallOpenerPrefixAt(text, lead));
     }
-    if (tail.startsWith(CALL_OPENERS[0]!, lead)) {
+    if (text.startsWith(CALL_OPENERS[0]!, lead)) {
       return (this.lastResult = true);
     }
-    return (this.lastResult = matchesCallOpenerPrefixAt(tail, lead));
+    return (this.lastResult = matchesCallOpenerPrefixAt(text, lead));
   }
 
   check(text: string): boolean {
@@ -163,40 +158,48 @@ class StreamToolTextScanner {
       return false;
     }
     let chunk: string;
-    // WHY: 逐段校验真实前缀一致性（经上游首次 slice 后已是 V8 平面串），严防跨块 JSON 转义或原地非前缀改写绕过围栏与行首游标。
+    let chunkStart: number;
+    // WHY: 逐段校验真实前缀一致性（slice 同时将 V8 ConsString 原地拍平为平面串），严防跨块 JSON 转义或原地非前缀改写绕过围栏与行首游标。
     if (this.prev.length === 0) {
       chunk = text;
+      chunkStart = 0;
     } else if (text.length > this.prev.length && text.slice(0, this.prev.length) === this.prev) {
-      chunk = text.slice(this.prev.length);
+      chunkStart = this.prev.length;
+      chunk = text.slice(chunkStart);
     } else {
       this.reset();
       chunk = text;
+      chunkStart = 0;
     }
     this.prev = text;
     if (this.violated) return (this.lastResult = true);
 
     const firstNl = chunk.indexOf("\n");
     if (firstNl === -1) {
-      return this.appendToTail(chunk);
+      return this.advanceOpenTail(text, chunkStart, chunk);
     }
 
-    const firstLine = this.tail.length === 0 ? chunk.slice(0, firstNl) : this.tail + chunk.slice(0, firstNl);
-    const firstLead = this.tail.length > 0 ? this.tailLeadIdx : -1;
-    this.commitCompletedLine(firstLine, this.tailOpenerFrom, firstLead);
-    this.tail = "";
-    this.tailOpenerFrom = 0;
-    this.tailLeadIdx = -1;
+    let nlAbs = chunkStart + firstNl;
+    this.commitLineRange(text, this.lineStart, nlAbs, this.openerScanPos, this.lineLeadPos);
+    this.lineStart = nlAbs + 1;
+    this.openerScanPos = this.lineStart;
+    this.lineLeadPos = -1;
     if (this.violated) return (this.lastResult = true);
 
-    let pos = firstNl + 1;
-    let nl = chunk.indexOf("\n", pos);
-    while (nl !== -1) {
-      this.commitCompletedLine(chunk.slice(pos, nl));
+    let localPos = firstNl + 1;
+    let localNl = chunk.indexOf("\n", localPos);
+    while (localNl !== -1) {
+      nlAbs = chunkStart + localNl;
+      this.commitLineRange(text, this.lineStart, nlAbs, this.lineStart, -1);
+      this.lineStart = nlAbs + 1;
+      this.openerScanPos = this.lineStart;
       if (this.violated) return (this.lastResult = true);
-      pos = nl + 1;
-      nl = chunk.indexOf("\n", pos);
+      localPos = localNl + 1;
+      localNl = chunk.indexOf("\n", localPos);
     }
-    return pos < chunk.length ? this.appendToTail(chunk.slice(pos)) : (this.lastResult = false);
+    return localPos < chunk.length
+      ? this.advanceOpenTail(text, chunkStart + localPos, chunk.slice(localPos))
+      : (this.lastResult = false);
   }
 }
 

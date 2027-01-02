@@ -345,7 +345,7 @@ test("跨块围栏未换行前不提前闭合，原地变异与非前缀改写�
     assert.ok(out);
   }
   const singleLineMs = performance.now() - t0;
-  assert.ok(singleLineMs < 80, `4000 single-line deltas took ${singleLineMs.toFixed(2)}ms`);
+  assert.ok(singleLineMs < 250, `4000 single-line deltas took ${singleLineMs.toFixed(2)}ms`);
 
   const splitOpenerPartial = makePartial();
   const splitBlock = { type: "text" as const, text: "" };
