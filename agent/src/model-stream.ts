@@ -59,10 +59,12 @@ export function streamThrough(models: ModelPort, observe: (context: Parameters<S
       toolChoice: mode === "repair" ? "required" : "auto",
       onPayload: async (payload: unknown, selected: Model<Api>) => observedHistory(await options?.onPayload?.(payload, selected) ?? payload),
     } : {};
-    const contextChars = estimateContextChars(context, HEDGE_MAX_CONTEXT_CHARS + 1);
     const providerCongested = () => (activeStreamsByProvider.get(model.provider) ?? 0) > 1 || models.isProviderBusy?.(model.provider) === true;
     const initialCongested = (activeStreamsByProvider.get(model.provider) ?? 0) > 0 || models.isProviderBusy?.(model.provider) === true;
-    const delayMs = mode === "auto" ? hedgeDelay(model, { contextChars, queueCongested: initialCongested }) : 0;
+    // WHY: skip traversing messages and JSON.stringify-ing tool arguments when hedging is disabled, congested, or cooling down.
+    const now = Date.now();
+    const mayHedge = mode === "auto" && !initialCongested && canHedgeModelNow(model, now);
+    const delayMs = mayHedge ? hedgeDelay(model, { contextChars: estimateContextChars(context, HEDGE_MAX_CONTEXT_CHARS + 1), queueCongested: false, now }) : 0;
     return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_MS, delayMs, (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, ...choice, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge, pendingTextRoute, providerCongested);
   };
 }
@@ -175,6 +177,12 @@ export function noteHedge(model: string, winner: "first" | "hedge" | "none", now
   });
 }
 
+function canHedgeModelNow(model: Pick<Model<Api>, "provider" | "id">, now: number): boolean {
+  if (hedgeAfter(model) === 0) return false;
+  const state = hedgeBackoffs.get(`${model.provider}/${model.id}`);
+  return !state || state.cooldownUntil <= now;
+}
+
 export function hedgeDelay(model: Pick<Model<Api>, "provider" | "id">, options?: HedgeDelayOptions): number {
   const configured = hedgeAfter(model);
   if (configured === 0) return 0;
@@ -234,8 +242,11 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
   let hedgeDeadline: typeof deadline | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastActivityAt = 0;
   let phase: "open" | "closing" | "finished" = "open";
-  let partial: AssistantMessage | null = null;
+  let releasedSource: AssistantMessage | null = null;
+  let releasedHasToolCall = false;
+  let releasedTexts: Array<{ index: number; text: string }> | null = null;
   const blanks = new Map<number, number>();
 
   const cancel = (reason: ModelAbortReason = outerAbortReason(outer)) => {
@@ -296,10 +307,24 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     timer = setTimeout(() => fail(message, "timeout"), Math.max(0, at - Date.now()));
   };
 
+  const scheduleStallCheck = (delayMs: number) => {
+    stallTimer = setTimeout(() => {
+      stallTimer = undefined;
+      if (phase !== "open") return;
+      const elapsed = Date.now() - lastActivityAt;
+      if (elapsed < MODEL_STALL_MID_STREAM_MS) {
+        scheduleStallCheck(MODEL_STALL_MID_STREAM_MS - elapsed);
+        return;
+      }
+      fail(idleMessage, "timeout");
+    }, delayMs);
+  };
+
+  // WHY: update an integer timestamp per token instead of tearing down and re-allocating a browser timeout on every streaming delta.
   const alive = () => {
     if (phase !== "open") return;
-    clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => fail(idleMessage, "timeout"), MODEL_STALL_MID_STREAM_MS);
+    lastActivityAt = Date.now();
+    if (stallTimer === undefined) scheduleStallCheck(MODEL_STALL_MID_STREAM_MS);
   };
 
   const win = (attempt: Attempt) => {
@@ -353,11 +378,41 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     void consume(attempt, source);
   };
 
+  const snapshotReleasedPartial = (next: AssistantMessage) => {
+    releasedSource = next;
+    let hasTool = false;
+    for (let i = 0; i < next.content.length; i += 1) {
+      if (next.content[i]!.type === "toolCall") { hasTool = true; break; }
+    }
+    releasedHasToolCall = hasTool;
+    if (hasTool) {
+      releasedTexts = null;
+      return;
+    }
+    // WHY: save only immutable JS string references per delta instead of cloning the partial object and content array on every token; materialize the message only if cutText() actually interrupts.
+    const texts: Array<{ index: number; text: string }> = [];
+    for (let i = 0; i < next.content.length; i += 1) {
+      const part = next.content[i]!;
+      if (part.type === "text") texts.push({ index: i, text: part.text });
+    }
+    releasedTexts = texts;
+  };
+
   const cutText = (): boolean => {
-    if (phase !== "open" || partial?.content.some(part => part.type === "toolCall")) return false;
-    const written = !!partial?.content.some(part => part.type === "text" && part.text.trim());
+    if (phase !== "open" || releasedHasToolCall) return false;
+    const written = !!releasedTexts?.some(item => item.text.trim());
     phase = "closing";
-    const message: AssistantMessage = written ? { ...structuredClone(partial!), stopReason: "stop" } : { ...emptyMessage(), ...(partial ? { usage: structuredClone(partial.usage) } : {}) };
+    let message: AssistantMessage;
+    if (written && releasedSource && releasedTexts) {
+      const textByIndex = new Map(releasedTexts.map(item => [item.index, item.text]));
+      const keptContent = releasedSource.content
+        .slice(0, Math.max(0, ...releasedTexts.map(item => item.index + 1), releasedSource.content.length))
+        .filter(part => part.type !== "toolCall")
+        .map((part, idx) => part.type === "text" ? { ...part, text: textByIndex.get(idx) ?? "" } : structuredClone(part));
+      message = { ...releasedSource, usage: structuredClone(releasedSource.usage), content: keptContent, stopReason: "stop" };
+    } else {
+      message = { ...emptyMessage(), ...(releasedSource ? { usage: structuredClone(releasedSource.usage) } : {}) };
+    }
     out.push({ type: "done", reason: "stop", message });
     cancel("superseded");
     finish();
@@ -405,7 +460,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
         }
         if (attempt.held.length) for (const held of attempt.held.splice(0)) out.push(held);
         // WHY: 供应商会原地追加内容，截断时只能带上插话前已放行的部分。
-        if ("partial" in event) partial = { ...event.partial, content: event.partial.content.map(part => ({ ...part })) };
+        if ("partial" in event) snapshotReleasedPartial(event.partial);
         if (!("delta" in event) || event.delta.length > 0) alive();
 
         if (event.type === "toolcall_delta") {

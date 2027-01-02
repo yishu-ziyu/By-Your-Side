@@ -65,7 +65,10 @@ test("axSnapshot 仅将实际登记进 recordAxSnapshot 的 ref 写入定位名�
     return {};
   };
 
-  await snapshot({ tabId: 1 }, "lead");
+  const regular = await snapshot({ tabId: 1 }, "lead");
+  assert.equal(regular.textEvidence, undefined, "常规工具快照不应构建或传输无人消费的 textEvidence");
+  const withEvidence = await snapshot({ tabId: 1, includeTextEvidence: true }, "lead");
+  assert.ok(withEvidence.textEvidence, "预读显式请求 includeTextEvidence 时应返回完整无障碍文本证据");
   assert.equal(locatedRef(1, "密钥子按钮"), undefined, "未登记进 recordAxSnapshot 的受丢弃子树节点不应被索引");
   assert.equal(locatedRef(1, "提交"), 11, "受丢弃子树中的同名节点不应污染可见按钮定位名");
 });

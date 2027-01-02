@@ -6,8 +6,63 @@ import { RUN_CONTEXT_HEADER } from "./context-fit.js";
 // WHY: 这些是工具记录的文本边界，不是指令。只识别协议形状，不解析或复用其中的工具名、参数和代码。
 const CALL_TAGS = ["<tool_call>", "<|tool_calls_section_begin|>", "<|tool_call_begin|>"];
 const CALL_OPENERS = ["[Called tool ", ...CALL_TAGS];
+const MAX_CALL_OPENER_LEN = Math.max(...CALL_OPENERS.map(tag => tag.length));
+const STREAM_SEAM_LEN = 16;
 const TRANSCRIPT = /^\[Called tool [\w.:-]+ with\s*\{/;
 const OMITTED = "[Previous assistant output contained a tool transcript in prose. That text executed nothing.]";
+
+interface StreamTextScan {
+  lastRef: string;
+  checkedLen: number;
+  seam: string;
+  hasOpener: boolean;
+}
+
+const streamTranscriptCache = new WeakMap<AssistantMessage, StreamTextScan>();
+
+function hasStreamingToolText(text: string, state: StreamTextScan, delta?: string): boolean {
+  if (!state.hasOpener) {
+    if (delta === undefined && state.checkedLen > 0 && text === state.lastRef) {
+      return hasTrailingPartialOpener(text);
+    }
+    if (
+      delta !== undefined &&
+      text.length === state.checkedLen + delta.length &&
+      text.slice(state.checkedLen) === delta &&
+      (state.checkedLen === 0 || text.slice(Math.max(0, state.checkedLen - STREAM_SEAM_LEN), state.checkedLen) === state.seam)
+    ) {
+      // WHY: slice only the rightmost overlap window so V8 never flattens the growing ConsString on every token, while done/error always run full uncached toolText.
+      const window = text.slice(Math.max(0, state.checkedLen - (MAX_CALL_OPENER_LEN - 1)));
+      const hasBracketOrAngle = window.includes("[") || window.includes("<");
+      if (hasBracketOrAngle && CALL_OPENERS.some(tag => window.includes(tag))) {
+        state.hasOpener = true;
+      } else {
+        state.lastRef = text;
+        state.checkedLen = text.length;
+        state.seam = text.slice(Math.max(0, text.length - STREAM_SEAM_LEN));
+        if (!hasTrailingPartialOpener(window)) return false;
+        return toolText(text, true);
+      }
+    }
+  }
+  const hit = toolText(text, true);
+  if (!hit && !CALL_OPENERS.some(tag => text.includes(tag))) {
+    state.lastRef = text;
+    state.checkedLen = text.length;
+    state.seam = text.slice(Math.max(0, text.length - STREAM_SEAM_LEN));
+    state.hasOpener = false;
+  } else {
+    state.hasOpener = true;
+  }
+  return hit;
+}
+
+function hasTrailingPartialOpener(tailWindow: string): boolean {
+  const lastNl = tailWindow.lastIndexOf("\n");
+  const tail = (lastNl >= 0 ? tailWindow.slice(lastNl + 1) : tailWindow).trimStart();
+  if (!tail || (tail[0] !== "[" && tail[0] !== "<")) return false;
+  return CALL_OPENERS.some(tag => tag.startsWith(tail));
+}
 
 export function toolText(text: string, streaming = false): boolean {
   if (!text.includes("[") && !text.includes("<")) return false;
@@ -33,10 +88,27 @@ export function toolText(text: string, streaming = false): boolean {
   return false;
 }
 
-function transcript(message: AssistantMessage, streaming = false): boolean {
+function messageTextOnly(message: AssistantMessage): string {
+  const list = message.content;
+  if (list.length === 1) return list[0]!.type === "text" ? list[0]!.text : "";
   let text = "";
-  for (const part of message.content) if (part.type === "text") text += part.text;
-  return toolText(text, streaming);
+  for (let i = 0; i < list.length; i += 1) {
+    const part = list[i]!;
+    if (part.type === "text") text = text === "" ? part.text : text + part.text;
+  }
+  return text;
+}
+
+function transcript(message: AssistantMessage, streaming = false, delta?: string): boolean {
+  const text = messageTextOnly(message);
+  if (!text) return false;
+  if (!streaming) return toolText(text, false);
+  let state = streamTranscriptCache.get(message);
+  if (!state) {
+    state = { lastRef: "", checkedLen: 0, seam: "", hasOpener: false };
+    streamTranscriptCache.set(message, state);
+  }
+  return hasStreamingToolText(text, state, delta);
 }
 
 // WHY: 旧的回答也可能被复制到框架生成的会话摘要中。只改模型看见的投影，不动用户、网页、工具结果和原始存档。
@@ -60,7 +132,9 @@ function cleanProjection(line: string): string {
   } catch { return line; }
 }
 
-export function historyForModel(message: Message): Message {
+const historyForModelCache = new WeakMap<Message, Message>();
+
+function computeHistoryForModel(message: Message): Message {
   if (message.role === "assistant" && transcript(message)) {
     const calls = message.content.filter(part => part.type === "toolCall");
     return { ...message, content: calls.length ? calls : [{ type: "text", text: OMITTED }] };
@@ -72,6 +146,15 @@ export function historyForModel(message: Message): Message {
     if (content !== original) return { ...message, content };
   }
   return message;
+}
+
+export function historyForModel(message: Message): Message {
+  const cached = historyForModelCache.get(message);
+  if (cached) return cached;
+  // WHY: historical Message instances are immutable once committed; memoizing avoids O(T^2) full-history transcript scans across tool turns.
+  const sanitized = computeHistoryForModel(message);
+  historyForModelCache.set(message, sanitized);
+  return sanitized;
 }
 
 export type ToolMode = "auto" | "repair" | "evidence";
@@ -169,8 +252,10 @@ export function acceptTurn(event: AssistantMessageEvent, repairing: boolean): As
     return repairing || transcript(event.error, true) ? { ...event, error: { ...event.error, content: [] } } : event;
   }
   if (event.type !== "done") {
+    if (event.type === "start" || event.type === "text_start") streamTranscriptCache.delete(event.partial);
+    const textDelta = event.type === "text_delta" ? event.delta : undefined;
     // WHY: 供应商会复用并继续写入同一个 partial。冻结已放行的文本，避免后面的片段绕过检查。
-    if (repairing || transcript(event.partial, true) || printedDelivery(event.partial, true)) return;
+    if (repairing || transcript(event.partial, true, textDelta) || printedDelivery(event.partial, true)) return;
     const content = event.partial.content.map(part => part.type === "text" ? { ...part } : part);
     return { ...event, partial: { ...event.partial, content } };
   }
@@ -189,6 +274,12 @@ export function acceptTurn(event: AssistantMessageEvent, repairing: boolean): As
 }
 
 function printedDelivery(message: AssistantMessage, streaming: boolean): boolean {
-  return message.content.some(part => part.type === "toolCall" && part.name === "send_user_message"
-    && typeof part.arguments?.content === "string" && toolText(part.arguments.content, streaming));
+  for (let i = 0; i < message.content.length; i += 1) {
+    const part = message.content[i]!;
+    if (part.type !== "toolCall" || part.name !== "send_user_message") continue;
+    const content = part.arguments?.content;
+    if (typeof content !== "string" || !content) continue;
+    if (toolText(content, streaming)) return true;
+  }
+  return false;
 }

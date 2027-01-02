@@ -14,12 +14,24 @@ const LONG_RUN_ROUNDS = 6;
 export type Lesson = Pick<SiteExperience, "problem" | "fix">;
 
 export class SiteExperienceStore {
+  private cachedRead: { raw: string; items: readonly SiteExperience[] } | null = null;
+
   constructor(private readonly doc: DocumentPersistence, readonly paused: () => boolean = () => false) {}
 
   async forSite(url: string): Promise<SiteExperience[]> {
     const origin = operationOrigin(url);
-
-    return origin ? (experiencesIn(await this.doc.read()) ?? []).filter(item => item.origin === origin) : [];
+    if (!origin) return [];
+    const raw = await this.doc.read();
+    if (raw === null) return [];
+    // WHY: memoize parsed experiences by exact document string reference so unchanged per-turn and post-navigation checks skip JSON.parse.
+    let items: readonly SiteExperience[];
+    if (this.cachedRead?.raw === raw) {
+      items = this.cachedRead.items;
+    } else {
+      items = experiencesIn(raw) ?? [];
+      this.cachedRead = { raw, items };
+    }
+    return items.filter(item => item.origin === origin);
   }
 
   async ask(url: string, lesson: Lesson, runId: string): Promise<SiteExperience | null> {

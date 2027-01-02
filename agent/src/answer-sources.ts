@@ -266,6 +266,12 @@ export class AnswerSources {
     return result;
   }
 
+  restorePending(sources: readonly AnswerSource[]): void {
+    for (const source of sources) {
+      if (!this.persisted.has(source.id) && !this.pending.has(source.id)) this.pending.set(source.id, source);
+    }
+  }
+
   committed(sources: readonly AnswerSource[]): void {
     for (const source of sources) this.persisted.add(source.id);
   }
@@ -314,8 +320,12 @@ export class AnswerSources {
     return { missed: true };
   }
 
+  hasSources(): boolean {
+    return this.records.size > 0 || Boolean(this.records.archive);
+  }
+
   cited(text: string): AnswerSource[] {
-    if (!text.includes('<cite')) return [];
+    if (!text || !this.hasSources() || !text.includes('<cite')) return [];
     const version = this.records.version;
     const isExtension = version === this.lastCitedVersion
       && (!this.lastCitedHasMiss || !this.records.archive)

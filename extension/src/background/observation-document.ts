@@ -14,11 +14,16 @@ const keyOf = (tabId: number, member: string) => `${tabId}:${member}`;
 
 const stale = () => Object.assign(new Error("页面文档已变化，旧目标未执行。请重新 snapshot 或 read_element 核对当前页面和目标。"), { code: "STALE_DOCUMENT", executionFact: "not_executed" as const });
 
-export async function withObservedDocumentIdentity<T>(tabId: number, member: string, read: () => Promise<T>, check = () => {}): Promise<{ value: T; documentId: string | null }> {
+export async function withObservedDocumentIdentity<T>(
+  tabId: number,
+  member: string,
+  read: (before: Awaited<ReturnType<typeof readCurrentDocument>>) => Promise<T>,
+  check = () => {},
+): Promise<{ value: T; documentId: string | null }> {
   check();
   const before = await readCurrentDocument(tabId);
   check();
-  const result = await read();
+  const result = await read(before);
   check();
   const after = await readCurrentDocument(tabId);
   check();

@@ -16,9 +16,10 @@ export interface PageReadiness {
   download?:NavigationDownload;
 }
 
-async function probeDocument(tabId:number):Promise<{doc:{documentId:string;url:string;readyState:DocumentReadyState;shown:number}|null;error?:string}> {
+async function probeDocument(tabId:number):Promise<{doc:{documentId:string;url:string;readyState:DocumentReadyState;shown:number;contentType?:string;domCount?:number}|null;error?:string}> {
   try {
-    const [frame]=await chrome.scripting.executeScript({target:{tabId},injectImmediately:true,world:'ISOLATED',func:()=>({url:location.href,readyState:document.readyState,shown:document.readyState==='loading'?document.body?.innerText.trim().length??0:0})});
+    // WHY: piggyback contentType and DOM element count onto the initial readiness/identity probe so snapshotTab skips two extra sequential executeScript round-trips on HTML tabs.
+    const [frame]=await chrome.scripting.executeScript({target:{tabId},injectImmediately:true,world:'ISOLATED',func:()=>({url:location.href,readyState:document.readyState,shown:document.readyState==='loading'?document.body?.innerText.trim().length??0:0,contentType:document.contentType,domCount:typeof document.getElementsByTagName==='function'?document.getElementsByTagName('*').length:typeof document.querySelectorAll==='function'?document.querySelectorAll('*').length:undefined})});
 
     return {doc:frame?.documentId&&frame.result?{documentId:frame.documentId,...frame.result}:null};
   } catch (error) { return {doc:null,error:error instanceof Error?error.message:String(error)}; }

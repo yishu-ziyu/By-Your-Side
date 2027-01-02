@@ -24,6 +24,7 @@ const QUEUE_MAX = 128;
 export interface TraceSink {
   prepare(): Promise<void>;
   append(line: string): Promise<void>;
+  appendBatch?(lines: readonly string[]): Promise<void>;
   savePrompt?(hash: string, text: string): Promise<void>;
 }
 
@@ -102,6 +103,8 @@ export class TraceRecorder {
   private tools = new Map<string, number>();
   private prompts = new Set<string>();
   private queue = Promise.resolve();
+  private readonly pendingLines: string[] = [];
+  private drainingLines = false;
   private prepared = false;
   private bytes = 0;
   private queued = 0;
@@ -260,15 +263,42 @@ export class TraceRecorder {
 
       this.bytes += utf8ByteLength(line);
       this.queued++;
-      this.queue = this.queue.then(async () => {
-        if (!this.prepared) {
-          await this.sink.prepare();
-          this.prepared = true;
-        }
-
-        await this.sink.append(line);
-      }).catch(() => {  }).finally(() => { this.queued--; });
+      this.pendingLines.push(line);
+      this.scheduleLineDrain();
     } catch {  }
+  }
+
+  private scheduleLineDrain(): void {
+    if (this.drainingLines) return;
+    this.drainingLines = true;
+    // WHY: coalesce bursts of diagnostic trace lines emitted in the same tick or while an IDB write is in flight into a single appendBatch transaction.
+    this.queue = this.queue.then(async () => {
+      try {
+        while (this.pendingLines.length > 0) {
+          if (!this.prepared) {
+            await this.sink.prepare();
+            this.prepared = true;
+          }
+          const batch = this.pendingLines.splice(0);
+          try {
+            if (this.sink.appendBatch) {
+              await this.sink.appendBatch(batch);
+            } else {
+              for (const item of batch) await this.sink.append(item);
+            }
+          } catch {
+          } finally {
+            this.queued -= batch.length;
+          }
+        }
+      } catch {
+        const remaining = this.pendingLines.splice(0).length;
+        this.queued -= remaining;
+      } finally {
+        this.drainingLines = false;
+        if (this.pendingLines.length > 0) this.scheduleLineDrain();
+      }
+    });
   }
 
   flush(): Promise<void> { return this.queue; }

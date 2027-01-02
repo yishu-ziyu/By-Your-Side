@@ -71,7 +71,7 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
     if (params.siteView === "index") return { ...empty, sitePreview: sitePreview(view) };
     return { ...empty, siteView: view };
   }
-  const pdf = await readPdfTab(tab.id);
+  const pdf = await readPdfTab(tab.id, undefined, tab);
 
   if (pdf !== null) return { text: pdf.slice(0, max), totalChars: pdf.length, tabId: tab.id, url: tab.url, title: tab.title, source: "pdf" };
 

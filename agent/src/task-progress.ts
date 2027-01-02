@@ -412,13 +412,32 @@ return;}
     return neverRan ? { speaks: false, unrun: held } : { speaks: true };
   }
 
-  observe(message: ServerMessage): void {
+  private noteContinuationStep(lead: boolean, e: import("../../shared/protocol.js").AgentUiEvent): boolean {
+    if (!lead) return false;
+    let changed = false;
+    if (this.continuation?.state === 'RUNNING' && this.continuation.segmentStartedAt !== null && (e.kind === 'turn_start' || e.kind === 'tool_start')) {
+      const now = this.clock();
+      this.continuation.activeMs += Math.max(0, now - this.continuation.segmentStartedAt);
+      this.continuation.segmentStartedAt = now;
+      changed = true;
+    }
+    if (e.kind === 'turn_start' || (e.kind === 'goal_check' && e.status === 'checking')) {
+      this.modelCallsThisRun++;
+      if (this.continuation) {
+        this.continuation.modelCalls++;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  observe(message: ServerMessage): boolean {
     const member = "sessionId" in message ? message.sessionId ?? "main" : "main";
     const staleRun = "runId" in message && typeof message.runId === "string" && this.runId !== null && message.runId !== this.runId;
 
-    if (staleRun) return;
+    if (staleRun) return false;
 
-    if(this.lifecycleFrozen&&(message.type==='status'||message.type==='agent_event'&&message.event.kind!=='tool_late_result'))return;
+    if(this.lifecycleFrozen&&(message.type==='status'||message.type==='agent_event'&&message.event.kind!=='tool_late_result'))return false;
     const lead = member === "main";
 
     const end = (state: "idle" | "paused" | "failed") => {
@@ -440,20 +459,12 @@ return;}
       else if (message.state === "user") end("paused");
       else if (this.members.get(member) !== "failed") end("idle");
       this.notifyUpdate();
-      return;
+      return true;
     }
 
-    if (message.type !== "agent_event") return;
+    if (message.type !== "agent_event") return false;
     const e = message.event;
-    if (lead && this.continuation?.state === 'RUNNING' && this.continuation.segmentStartedAt !== null && (e.kind === 'turn_start' || e.kind === 'tool_start')) {
-      const now = this.clock();
-      this.continuation.activeMs += Math.max(0, now - this.continuation.segmentStartedAt);
-      this.continuation.segmentStartedAt = now;
-    }
-    if (lead && (e.kind === 'turn_start' || e.kind === 'goal_check' && e.status === 'checking')) {
-      this.modelCallsThisRun++;
-      if (this.continuation) this.continuation.modelCalls++;
-    }
+    const continuationChanged = this.noteContinuationStep(lead, e);
 
     if (e.kind === "agent_start") {
       if(this.interrupted&&lead){this.ledger.beginRun(this.runId);this.failureLimit=false;}
@@ -504,7 +515,7 @@ return;}
  if (lead) this.latestResult = null;
 
  this.notifyUpdate();
- return; }
+ return true; }
 
       end("failed");
 
@@ -513,10 +524,11 @@ return;}
  if (this.latestResult?.runId === this.runId) this.latestResult = null; }
     } else if (e.kind === "turn_start") {
       if (lead) this.turnText = "";
+      if (!continuationChanged) return false;
     } else if (e.kind === "text_delta") {
       if (lead && this.turnText.length < 20000) this.turnText += e.delta;
       // WHY: turnText is not exposed in snapshot(); notifying on every token forces full snapshot cloning and TaskView JSON diffing with zero UI change.
-      return;
+      return false;
     } else if (e.kind === "tool_start") {
       const target = extractResultTarget(e.params, e.name);
 
@@ -574,7 +586,7 @@ if(page)this.recoveryInput.page=page;
       const key = `${member}:${e.toolCallId}`;
       const started = this.tools.get(key);
 
-      if (!started || started.name !== e.name) return;
+      if (!started || started.name !== e.name) return false;
       this.tools.delete(key);
       const pendingNav = this.pendingNavUrls.get(key);
 
@@ -626,9 +638,10 @@ if(page)this.recoveryInput.page=page;
     } else if (e.kind === "tool_late_result") {
       if (!this.cancelled) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact, heldReason:e.heldReason, sendConfirmed:e.sendConfirmed });
     } else {
-      return;
+      return false;
     }
     this.notifyUpdate();
+    return true;
   }
   snapshot(): TaskProgressSnapshot {
     const state = this.computeState();

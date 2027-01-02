@@ -71,6 +71,45 @@ test("IncrementalBlockFreezer monotonically freezes blocks, isolates cards, and 
   assert.equal(rewound.blocks[0]!.raw.trim(), "第一段。");
 });
 
+test("IncrementalBlockFreezer incremental cursor matches fresh full parse at every character cut", () => {
+  const doc = [
+    "开场说明 {=total}。",
+    "",
+    "  缩进续行一",
+    "  ",
+    "普通下一段：",
+    "",
+    "| 指标 | 数值 |",
+    "| --- | --- |",
+    "| 延迟 | 12ms |",
+    "",
+    "```ts",
+    "function calc() {",
+    "  return { a: 1, ref: '{=inside}' };",
+    "}",
+    "```",
+    "",
+    "$$",
+    "x^2 + y^2 = z^2",
+    "$$",
+    "",
+    '<card title="汇总">',
+    '<stat id="total" label="总计" value="12" />',
+    "</card>",
+    "",
+    "收尾结论。",
+  ].join("\n");
+
+  const incremental = new IncrementalBlockFreezer();
+  for (let i = 1; i <= doc.length; i += 1) {
+    const prefix = doc.slice(0, i);
+    const live = incremental.update(prefix, false);
+    const fresh = new IncrementalBlockFreezer().update(prefix, false);
+    assert.deepEqual(live, fresh, `mismatch at char ${i}`);
+  }
+  assert.deepEqual(incremental.update(doc, true), new IncrementalBlockFreezer().update(doc, true));
+});
+
 test("highlightCodeTokens escapes HTML and highlights keywords safely", () => {
   const html = highlightCodeTokens('const tag = "<script>alert(1)</script>";\n// note', "ts");
 
