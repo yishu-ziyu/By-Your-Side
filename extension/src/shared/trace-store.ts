@@ -101,6 +101,16 @@ export function createTraceSink(sessionName: string): TraceSink {
       tx.objectStore(LINES).add(row);
       await done(tx);
     },
+    async appendBatch(lines) {
+      if (!lines.length) return;
+      const tx = (await openDb()).transaction(LINES, "readwrite");
+      const store = tx.objectStore(LINES);
+      for (const line of lines) {
+        const row: LineRow = { session: sessionName, line };
+        store.add(row);
+      }
+      await done(tx);
+    },
     async savePrompt(hash, text) {
       const tx = (await openDb()).transaction(PROMPTS, "readwrite");
       const row: PromptRow = { hash, text };

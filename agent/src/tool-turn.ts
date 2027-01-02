@@ -6,8 +6,50 @@ import { RUN_CONTEXT_HEADER } from "./context-fit.js";
 // WHY: 这些是工具记录的文本边界，不是指令。只识别协议形状，不解析或复用其中的工具名、参数和代码。
 const CALL_TAGS = ["<tool_call>", "<|tool_calls_section_begin|>", "<|tool_call_begin|>"];
 const CALL_OPENERS = ["[Called tool ", ...CALL_TAGS];
+const MAX_CALL_OPENER_LEN = Math.max(...CALL_OPENERS.map(tag => tag.length));
+const STREAM_SEAM_LEN = 16;
 const TRANSCRIPT = /^\[Called tool [\w.:-]+ with\s*\{/;
 const OMITTED = "[Previous assistant output contained a tool transcript in prose. That text executed nothing.]";
+
+interface StreamTextScan {
+  checkedLen: number;
+  seam: string;
+  hasOpener: boolean;
+}
+
+const streamTranscriptCache = new WeakMap<AssistantMessage, StreamTextScan>();
+const streamDeliveryCache = new WeakMap<object, StreamTextScan>();
+
+function hasStreamingToolText(text: string, state: StreamTextScan): boolean {
+  if (!state.hasOpener && text.length >= state.checkedLen) {
+    const seamStart = Math.max(0, state.checkedLen - STREAM_SEAM_LEN);
+    if (state.checkedLen === 0 || text.slice(seamStart, state.checkedLen) === state.seam) {
+      // WHY: once a prefix is proven free of CALL_OPENERS, a newly completed opener can only overlap the last MAX_CALL_OPENER_LEN - 1 characters.
+      const windowStart = Math.max(0, state.checkedLen - (MAX_CALL_OPENER_LEN - 1));
+      const hasBracketOrAngle = text.indexOf("[", windowStart) >= 0 || text.indexOf("<", windowStart) >= 0;
+      if (hasBracketOrAngle && CALL_OPENERS.some(tag => text.indexOf(tag, windowStart) >= 0)) {
+        state.hasOpener = true;
+      } else {
+        state.checkedLen = text.length;
+        state.seam = text.slice(Math.max(0, text.length - STREAM_SEAM_LEN));
+        const lastNl = text.lastIndexOf("\n");
+        const tail = (lastNl >= 0 ? text.slice(lastNl + 1) : text).trimStart();
+        if (!tail || (tail[0] !== "[" && tail[0] !== "<")) return false;
+        if (!CALL_OPENERS.some(tag => tag.startsWith(tail))) return false;
+        return toolText(text, true);
+      }
+    }
+  }
+  const hit = toolText(text, true);
+  if (!hit && !CALL_OPENERS.some(tag => text.includes(tag))) {
+    state.checkedLen = text.length;
+    state.seam = text.slice(Math.max(0, text.length - STREAM_SEAM_LEN));
+    state.hasOpener = false;
+  } else {
+    state.hasOpener = true;
+  }
+  return hit;
+}
 
 export function toolText(text: string, streaming = false): boolean {
   if (!text.includes("[") && !text.includes("<")) return false;
@@ -33,10 +75,27 @@ export function toolText(text: string, streaming = false): boolean {
   return false;
 }
 
-function transcript(message: AssistantMessage, streaming = false): boolean {
+function messageTextOnly(message: AssistantMessage): string {
+  const list = message.content;
+  if (list.length === 1) return list[0]!.type === "text" ? list[0]!.text : "";
   let text = "";
-  for (const part of message.content) if (part.type === "text") text += part.text;
-  return toolText(text, streaming);
+  for (let i = 0; i < list.length; i += 1) {
+    const part = list[i]!;
+    if (part.type === "text") text = text === "" ? part.text : text + part.text;
+  }
+  return text;
+}
+
+function transcript(message: AssistantMessage, streaming = false): boolean {
+  const text = messageTextOnly(message);
+  if (!text) return false;
+  if (!streaming) return toolText(text, false);
+  let state = streamTranscriptCache.get(message);
+  if (!state) {
+    state = { checkedLen: 0, seam: "", hasOpener: false };
+    streamTranscriptCache.set(message, state);
+  }
+  return hasStreamingToolText(text, state);
 }
 
 // WHY: 旧的回答也可能被复制到框架生成的会话摘要中。只改模型看见的投影，不动用户、网页、工具结果和原始存档。
@@ -60,7 +119,9 @@ function cleanProjection(line: string): string {
   } catch { return line; }
 }
 
-export function historyForModel(message: Message): Message {
+const historyForModelCache = new WeakMap<Message, Message>();
+
+function computeHistoryForModel(message: Message): Message {
   if (message.role === "assistant" && transcript(message)) {
     const calls = message.content.filter(part => part.type === "toolCall");
     return { ...message, content: calls.length ? calls : [{ type: "text", text: OMITTED }] };
@@ -72,6 +133,15 @@ export function historyForModel(message: Message): Message {
     if (content !== original) return { ...message, content };
   }
   return message;
+}
+
+export function historyForModel(message: Message): Message {
+  const cached = historyForModelCache.get(message);
+  if (cached) return cached;
+  // WHY: historical Message instances are immutable once committed; memoizing avoids O(T^2) full-history transcript scans across tool turns.
+  const sanitized = computeHistoryForModel(message);
+  historyForModelCache.set(message, sanitized);
+  return sanitized;
 }
 
 export type ToolMode = "auto" | "repair" | "evidence";
@@ -189,6 +259,21 @@ export function acceptTurn(event: AssistantMessageEvent, repairing: boolean): As
 }
 
 function printedDelivery(message: AssistantMessage, streaming: boolean): boolean {
-  return message.content.some(part => part.type === "toolCall" && part.name === "send_user_message"
-    && typeof part.arguments?.content === "string" && toolText(part.arguments.content, streaming));
+  for (let i = 0; i < message.content.length; i += 1) {
+    const part = message.content[i]!;
+    if (part.type !== "toolCall" || part.name !== "send_user_message") continue;
+    const content = part.arguments?.content;
+    if (typeof content !== "string" || !content) continue;
+    if (!streaming) {
+      if (toolText(content, false)) return true;
+      continue;
+    }
+    let state = streamDeliveryCache.get(part);
+    if (!state) {
+      state = { checkedLen: 0, seam: "", hasOpener: false };
+      streamDeliveryCache.set(part, state);
+    }
+    if (hasStreamingToolText(content, state)) return true;
+  }
+  return false;
 }

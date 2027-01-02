@@ -2730,6 +2730,54 @@ return receipt;
     this.entries.get(id)?.runtime.session.persistTaskResults?.(snapshot);
   }
 
+  private pumpNeedsSnapshot(message: ServerMessage, progressChanged: boolean): boolean {
+    if (progressChanged) return true;
+    return message.type === "agent_event"
+      && ["agent_start", "tool_end", "agent_end", "goal_check", "error", "tool_observation"].includes(message.event.kind);
+  }
+
+  private syncPumpCheckpoint(summary: ConversationSummary, progress: TaskProgress, snapshot: TaskProgressSnapshot | null): string | null {
+    const liveState = snapshot ? snapshot.state : progress.currentState();
+    if (liveState === "interrupted") summary.checkpoint = "interrupted";
+    else delete summary.checkpoint;
+    return (snapshot ? snapshot.runId : progress.currentRunId()) ?? null;
+  }
+
+  private handlePumpPreEmit(id: string, message: ServerMessage, progress: TaskProgress, snapshot: TaskProgressSnapshot | null): boolean {
+    if (!snapshot || message.type !== "agent_event") return false;
+    const kind = message.event.kind;
+    if (isLeadSession(message.sessionId) && ["agent_end", "goal_check", "error"].includes(kind)) {
+      void this.syncTask(id, false, snapshot).catch(() => this.emit({ type: "agent_event", conversationId: id, event: { kind: "error", message: "任务状态未能保存，请核对已有结果。" } }));
+    }
+    if (["agent_start", "tool_end", "agent_end"].includes(kind)) {
+      this.nameTask(id, snapshot, progress.visitedPages());
+    }
+    if (kind === "tool_observation") {
+      this.entries.get(id)?.runtime.session.persistTaskResults?.(snapshot);
+      return true;
+    }
+    return false;
+  }
+
+  private handlePumpPostEmit(id: string, message: ServerMessage, progress: TaskProgress, snapshot: TaskProgressSnapshot | null): void {
+    if (message.type !== "agent_event") return;
+    const kind = message.event.kind;
+    const lead = isLeadSession(message.sessionId);
+    if (lead && kind === "agent_start") this.taskQueue.resumeSeparate(id);
+    if (lead && kind === "goal_check" && message.event.status === "continue") this.goalContinuing.add(id);
+    if (lead && kind === "agent_end") this.goalContinuing.delete(id);
+    if (snapshot && kind === "agent_end" && lead && !snapshot.continuation) {
+      this.handOverRun(id, snapshot);
+      try { this.taskQueue.finish(id, queueEndOf(progress.currentState())); } catch { this.emit({ type: "agent_event", conversationId: id, event: { kind: "error", message: "任务结束状态未能保存，请核对已有结果。" } }); }
+      this.pumpTasks();
+    }
+    if (lead && kind === "goal_check" && ["done", "needs_user", "open", "blocked", "unavailable"].includes(message.event.status)) {
+      void this.observers.get(id)?.settled(message.event.status as "done" | "needs_user" | "open" | "blocked" | "unavailable").catch(error => console.error("[continuation] could not save verification", error));
+    }
+    if (snapshot && kind === "agent_end" && snapshot.continuation) this.pumpTasks();
+    if (snapshot && kind === "error" && snapshot.continuation) void this.observers.get(id)?.settled("unavailable").catch(error => console.error("[continuation] failure checkpoint unavailable", error));
+  }
+
   private isInvalidCreation(generation: number): boolean {
     return generation !== this.clearGeneration || this.lifecycle === "disposed";
   }
@@ -2776,58 +2824,28 @@ return receipt;
 
       if(message.type==='status'&&isLeadSession(message.sessionId)&&message.state==='running'){this.pendingStarts.delete(id);this.checkpointResumes.delete(id);}
 
-      progress.observe(message);
+      const progressChanged = progress.observe(message);
       if (this.emitTransientStream(id, message, progress, summary)) return;
       if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'goal_check') {
         const c = progress.currentContinuation();
         if (c && message.event.status === 'checking' && c.state === 'RUNNING') progress.setContinuation({ ...c, state: 'VERIFYING' });
         if (c && message.event.status === 'continue' && c.state === 'VERIFYING') progress.setContinuation({ ...c, state: 'RUNNING' });
       }
-      const progressSnapshot=progress.snapshot();
-      if (message.type === 'agent_event' && isLeadSession(message.sessionId) && ['agent_end','goal_check','error'].includes(message.event.kind)) {
-        void this.syncTask(id,false,progressSnapshot).catch(() => this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务状态未能保存，请核对已有结果。'}}));
-      }
+      // WHY: skip cloning full TaskProgressSnapshot and JSON-stringifying durableTaskSnapshot on UI-only events (turn_start, turn_end, answer_sources, thinking_level, notice) that do not alter TaskProgress.
+      const progressSnapshot = this.pumpNeedsSnapshot(message, progressChanged) ? progress.snapshot() : null;
+      const liveRunId = this.syncPumpCheckpoint(summary, progress, progressSnapshot);
+      if (this.handlePumpPreEmit(id, message, progress, progressSnapshot)) return;
 
-      if(message.type==='agent_event'&&['agent_start','tool_end','agent_end'].includes(message.event.kind))this.nameTask(id,progressSnapshot,progress.visitedPages());
-
-      if(progressSnapshot.state==='interrupted')summary.checkpoint='interrupted';
-      else delete summary.checkpoint;
-
-      if (message.type === "agent_event" && message.event.kind === "tool_observation") {
-        this.entries.get(id)?.runtime.session.persistTaskResults?.(progressSnapshot);
-
-        return;
-      }
-
-      this.persistPumpProgress(id, message, progressSnapshot);
-      summary.runId = progressSnapshot.runId;
+      if (progressSnapshot) this.persistPumpProgress(id, message, progressSnapshot);
+      summary.runId = liveRunId;
       const live=this.entries.get(id)?.runtime;
       const carriesIdentity=['tool_call','control_result','team_status','status'].includes(message.type)||(message.type==='agent_event'&&message.event.kind==='agent_start');
       const scoped:ServerMessage = { ...message, conversationId: id, ...(live&&carriesIdentity?{epochs:{...this.epochs(live),...message.epochs}}:{}) };
       const freshDisplayCall = message.type === 'tool_call' && typeof message.sdkId === 'string' && isHostDirectCallId(message.sdkId);
 
-      if(carriesIdentity&&scoped.type!=='task_control'&&!freshDisplayCall)scoped.runId=progressSnapshot.runId;
+      if(carriesIdentity&&scoped.type!=='task_control'&&!freshDisplayCall)scoped.runId=liveRunId;
       this.emit(scoped);
-
-      if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'agent_start') this.taskQueue.resumeSeparate(id);
-
-      if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'goal_check' && message.event.status === 'continue') this.goalContinuing.add(id);
-
-      if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'agent_end') this.goalContinuing.delete(id);
-
-      if (message.type === 'agent_event' && message.event.kind === 'agent_end' && isLeadSession(message.sessionId) && !progressSnapshot.continuation) {
-        this.handOverRun(id, progressSnapshot);
-
-        try{this.taskQueue.finish(id,queueEndOf(progress.currentState()));}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
-
-        this.pumpTasks();
-      }
-
-      if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'goal_check' && ['done','needs_user','open','blocked','unavailable'].includes(message.event.status)) {
-        void this.observers.get(id)?.settled(message.event.status as 'done'|'needs_user'|'open'|'blocked'|'unavailable').catch(error => console.error('[continuation] could not save verification', error));
-      }
-      if (message.type === 'agent_event' && message.event.kind === 'agent_end' && progressSnapshot.continuation) this.pumpTasks();
-      if (message.type === 'agent_event' && message.event.kind === 'error' && progressSnapshot.continuation) void this.observers.get(id)?.settled('unavailable').catch(error => console.error('[continuation] failure checkpoint unavailable', error));
+      this.handlePumpPostEmit(id, message, progress, progressSnapshot);
 
       if (message.type === 'agent_event' && message.event.kind === 'goal_check' && message.event.status !== 'continue' && message.event.status !== 'checking' && isLeadSession(message.sessionId) && progress.currentState() === 'idle') {
         this.recordTaskHistory(id);

@@ -7,11 +7,11 @@ const INLINE_LIMIT = 45 * 1024 * 1024;
 const PDF_HINT = "可以用截图工具核对当前 PDF 可见的页面，或请用户选择这份文件。不要重新提交表单。";
 
 const LOCAL_PICK = "浏览器未允许扩展读取本地文件。请在侧栏选择文件后再分析。";
-const localAddress = (url: string) => /^(?:blob:)?file:/i.test(url);
+export const isLocalPdfAddress = (url: string) => /^(?:blob:)?file:/i.test(url);
 
-async function shownPdf(tabId: number) {
-  const tab = await chrome.tabs?.get?.(tabId).catch(()=>undefined);
-  const local = localAddress(tab?.url ?? "");
+async function shownPdf(tabId: number, knownTab?: { url?: string }) {
+  const tab = knownTab ?? await chrome.tabs?.get?.(tabId).catch(()=>undefined);
+  const local = isLocalPdfAddress(tab?.url ?? "");
   if (local) {
     const granted = await chrome.extension?.isAllowedFileSchemeAccess?.().catch(()=>false);
     if (!granted) throw new Error(LOCAL_PICK);
@@ -25,7 +25,7 @@ async function shownPdf(tabId: number) {
     },
     args:[local],
   }).catch(()=>[]);
-  if (frame?.result?.url && localAddress(frame.result.url) && !local) throw new Error(LOCAL_PICK);
+  if (frame?.result?.url && isLocalPdfAddress(frame.result.url) && !local) throw new Error(LOCAL_PICK);
   if (local && !frame) throw new Error("浏览器无法读取本地页面。请在侧栏选择文件后再分析。");
   return frame?.documentId && frame.result?.url ? {documentId:frame.documentId, ...frame.result} : null;
 }
@@ -85,8 +85,9 @@ async function localBlob(tabId:number, documentId:string):Promise<string|undefin
   return frame?.documentId === documentId ? usable(frame.result ?? undefined) : undefined;
 }
 
-export async function readPdfTab(tabId: number, load = loadedPdf): Promise<string | null> {
-  const doc = await shownPdf(tabId);
+export async function readPdfTab(tabId: number, load = loadedPdf, initialTab?: { url?: string }): Promise<string | null> {
+  // WHY: reuse caller-resolved tab metadata on the initial probe to skip a redundant chrome.tabs.get round-trip while verify() below re-reads fresh state.
+  const doc = await shownPdf(tabId, initialTab);
   if (!doc) return null;
   const {documentId, url} = doc;
   const source:Source = url.startsWith("blob:") ? {base64:await localBlob(tabId,documentId).catch(()=>undefined)}

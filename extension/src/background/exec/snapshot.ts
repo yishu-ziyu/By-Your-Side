@@ -27,7 +27,7 @@ import { overlayHostSelector } from "../../shared/overlay.js";
 import { ensureEffectScript, readOnBackendNode } from "./page-call.js";
 import { memoCheckView } from "./memo-check.js";
 import { pageText } from "./page-text.js";
-import { readPdfTab } from "./pdf-text.js";
+import { isLocalPdfAddress, readPdfTab } from "./pdf-text.js";
 
 const URL_MOVED_DURING_READ = '读取期间页面地址已变化，请重新读取当前页面。';
 
@@ -56,7 +56,7 @@ interface SnapshotBody {
 }
 
 export async function snapshot(
-  params: import("../../../../shared/automatic-read.js").ReviewOptions & { reviewSourceUrl?: string; tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell },
+  params: import("../../../../shared/automatic-read.js").ReviewOptions & { reviewSourceUrl?: string; tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell; includeTextEvidence?: boolean },
   sessionId: string = LEAD_SESSION_ID,
 ): Promise<{ text: string; tabId: number; documentId?:string; textEvidence?:PageTextEvidence; url?:string; translation?:TranslationDisplayState|null; marks?:HostDrawnMark[]; observation?:BrowserObservation }> {
   let tab = await resolveReadableTab(params.tabId, sessionId);
@@ -73,11 +73,11 @@ export async function snapshot(
     return { text: "", tabId, ...(observation ? { observation } : {}) };
   }
 
-  const read = (seen: chrome.tabs.Tab) => withObservedDocumentIdentity(tabId, sessionId, async () => {
+  const read = (seen: chrome.tabs.Tab) => withObservedDocumentIdentity(tabId, sessionId, async (before) => {
     const memo = await memoCheckView(seen, params.reviewMemoRows, sessionId, pageText, params.reviewOtherTitle, params.reviewMemoTitle, params.reviewMemoTextRows);
     if (memo) return memo;
     const [result, display] = await Promise.all([
-      snapshotTab(tabId, params.scope, sessionId),
+      snapshotTab(tabId, params.scope, sessionId, params.includeTextEvidence === true, { seenTab: seen, contentType: before?.contentType, domCount: before?.domCount }),
       Promise.resolve().then(() => chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, world: 'ISOLATED', func: readPageDisplay })).then(r => r[0]?.result ?? null).catch(() => null),
     ]);
     const current=await chrome.tabs.get(tabId);
@@ -118,6 +118,8 @@ export async function snapshotTab(
   tabId: number,
   scope: "full_page" | "viewport" = "full_page",
   sessionId: string = LEAD_SESSION_ID,
+  includeTextEvidence = false,
+  preProbed?: { seenTab?: { url?: string }; contentType?: string; domCount?: number },
 ): Promise<{ text: string; tabId: number; textEvidence?:PageTextEvidence }> {
   if (scope === "viewport") {
     const dom = await domSnapshot(tabId, scope);
@@ -130,7 +132,9 @@ export async function snapshotTab(
     };
   }
 
-  const pdf = await readPdfTab(tabId);
+  // WHY: skip shownPdf executeScript + chrome.tabs.get when the document identity probe already confirmed a non-local, non-PDF contentType.
+  const knownNonPdf = !isLocalPdfAddress(preProbed?.seenTab?.url ?? "") && Boolean(preProbed?.contentType && preProbed.contentType !== "application/pdf");
+  const pdf = knownNonPdf ? null : await readPdfTab(tabId, undefined, preProbed?.seenTab);
 
   if (pdf !== null) {
     clearAxSnapshot(tabId);
@@ -139,7 +143,9 @@ export async function snapshotTab(
     return { text: pdf, tabId };
   }
 
-  const domCount = await readDomElementCount(tabId);
+  const domCount = typeof preProbed?.domCount === "number" && Number.isFinite(preProbed.domCount)
+    ? preProbed.domCount
+    : await readDomElementCount(tabId);
   // WHY: Chrome does not cancel in-flight DOMSnapshot.captureSnapshot / Accessibility.getFullAXTree after JS timeout; on huge DOMs (>30k nodes) they block the renderer and extension IPC for tens of seconds.
   if (domCount > LARGE_DOM_AX_LIMIT) {
     const dom = await domSnapshot(tabId, "viewport");
@@ -155,7 +161,7 @@ export async function snapshotTab(
   try {
     // WHY: telling what an action changed needs to know whether the page was moving before it, so watching starts when the page is read, not at the first action.
     void ensureEffectScript(tabId).catch(() => {});
-    return { ...await axSnapshot(tabId,sessionId), tabId };
+    return { ...await axSnapshot(tabId, sessionId, includeTextEvidence), tabId };
   } catch (e) {
     const dom = await domSnapshot(tabId, scope);
     clearAxSnapshot(tabId);
@@ -305,16 +311,17 @@ export async function readItems(tabId: number, refs: readonly number[], nodes: r
   return out;
 }
 
-async function axSnapshot(tabId: number, sessionId:string): Promise<{ text: string; textEvidence: PageTextEvidence }> {
+async function axSnapshot(tabId: number, sessionId: string, includeTextEvidence = false): Promise<{ text: string; textEvidence?: PageTextEvidence }> {
   const { nodes, secret, zeroSize, found, text, backendIds, shown } = await readAxPage(tabId);
-  const textEvidence=axTextEvidence(withoutSecretText(nodes, secret));
+  // WHY: only pre-observation fallback consumes textEvidence; omitting it on regular tool/arrival snapshots avoids building, IPC-shipping, and OPFS-persisting up to 3,000 duplicate fragments.
+  const textEvidence = includeTextEvidence ? axTextEvidence(withoutSecretText(nodes, secret)) : undefined;
   rememberPage(tabId, shown, found, sessionId);
   recordAxSnapshot(tabId, backendIds);
   const registered = new Set(backendIds);
   recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && registered.has(n.backendDOMNodeId) && zeroSize.get(n.backendDOMNodeId) !== false));
   const frames = await withTimeout(readFrames(tabId, nodes), FRAMES_TIMEOUT_MS, "读内嵌框超时").catch(() => "");
 
-  return { text: text + frames, textEvidence };
+  return textEvidence ? { text: text + frames, textEvidence } : { text: text + frames };
 }
 
 interface PageBoundary {

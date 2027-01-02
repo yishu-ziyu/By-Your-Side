@@ -82,7 +82,21 @@ export class ProductContext {
   history?: () => readonly {role:string;content?:unknown}[];
   private projections:Array<{at:number;message:{role:'custom';customType:'sideagent-result-projection';display:false;timestamp:number;content:string}}>=[];
   private noted:{key:string;state:NotedState}|null=null;
+  private cachedCapability:{tools:Array<{name:string;description:string;parameters:unknown}>;capabilityVersion:string;names:string[]}|null=null;
   bind(snapshot:()=>TaskProgressSnapshot|null):void { this.snapshot=snapshot; }
+
+  private resolveCapability(tools: ReadonlyArray<{ name: string; description: string; parameters: unknown }>): { capabilityVersion: string; names: string[] } {
+    const prev = this.cachedCapability;
+    if (prev && prev.tools.length === tools.length && tools.every((t, i) => t.name === prev.tools[i]!.name && t.description === prev.tools[i]!.description && t.parameters === prev.tools[i]!.parameters)) {
+      return { capabilityVersion: prev.capabilityVersion, names: [...prev.names] };
+    }
+    // WHY: static tool schemas serialize to ~46 KB; memoizing by tool definition identity avoids JSON.stringify + SHA-256 on every turn.
+    const snapshot = tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    const capabilityVersion = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex").slice(0, 16);
+    const names = snapshot.map(t => t.name);
+    this.cachedCapability = { tools: snapshot, capabilityVersion, names };
+    return { capabilityVersion, names: [...names] };
+  }
   extension():ExtensionFactory {
     return pi=>{
       pi.on('input', () => { this.refreshTools(); });
@@ -123,8 +137,9 @@ export class ProductContext {
         const current=this.snapshot();
         const active=new Set(pi.getActiveTools());
         const tools=pi.getAllTools().filter(tool=>active.has(tool.name));
+        const capability = this.resolveCapability(tools);
 
-        this.onProjection?.({capabilityVersion:createHash("sha256").update(JSON.stringify(tools.map(t=>({name:t.name,description:t.description,parameters:t.parameters})))).digest("hex").slice(0,16),tools:tools.map(t=>t.name),historyTurns:current?.conversationContext?.recentTurns.length??0,reportSource:current?.conversationContext?.latestResult?.source??null});
+        this.onProjection?.({capabilityVersion:capability.capabilityVersion,tools:capability.names,historyTurns:current?.conversationContext?.recentTurns.length??0,reportSource:current?.conversationContext?.latestResult?.source??null});
 
         const edits = this.readOnlyRepair() ? [] : this.previousEdits?.() ?? [];
         const sources = this.sources && this.reads ? this.reads.sources(this.sources) : this.sources;

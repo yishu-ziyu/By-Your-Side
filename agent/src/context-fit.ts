@@ -439,11 +439,10 @@ function completedRuns(messages: readonly Message[], floor: number): PastRun[] {
 
 function archivableRuns(
   messages: readonly Message[],
-  floor: number,
+  completed: readonly PastRun[],
   visibleRunSize: (run: PastRun) => number,
   archivedThrough = -Infinity,
 ): PastRun[] {
-  const completed = completedRuns(messages, floor);
   if (!completed.length) return [];
   // WHY: 已完结旧轮次按可见字符预算保留（最多 2 轮且总长不超过预算），与超大模型窗口解耦，避免前 1–2 轮的巨型网页与历史截图拖慢后续追问。
   const keep = new Set<number>();
@@ -514,7 +513,7 @@ export class ContextFit {
     const next: Message = { role: "user", timestamp: Infinity, content: `${RUN_CONTEXT_HEADER}\n${JSON.stringify({ task: { runId: "next", goal: "" } })}` };
     const extended = [...messages, next];
     const floor = messages.length;
-    const archived = archivableRuns(extended, floor, run => this.visibleRunSize(extended, run, floor) + PROJECTION_HEADROOM_CHARS, this.archivedThrough)
+    const archived = archivableRuns(extended, completedRuns(extended, floor), run => this.visibleRunSize(extended, run, floor) + PROJECTION_HEADROOM_CHARS, this.archivedThrough)
       .some(run => at > run.start && at < run.end);
 
     return !archived && messages[at]!.timestamp > Math.max(this.userBefore, this.runPageUntil);
@@ -636,15 +635,15 @@ export class ContextFit {
   }
 
   // WHY: archiving a run rewrites the middle of the history, so everything after it is billed uncached again; do it when the cache is gone anyway or completed runs exceed the active budget.
-  private archive(messages: readonly Message[], model: Model<Api>, floor: number, now: number): readonly Message[] {
+  private archive(messages: readonly Message[], model: Model<Api>, floor: number, now: number): { messages: readonly Message[]; view?: Message[]; size?: number } {
     const name = `${model.provider}/${model.id}`;
     const cold = name !== this.lastModel || now - this.lastSentAt > CACHE_LIFETIME_MS;
     this.lastModel = name;
     this.lastSentAt = now;
     const completed = completedRuns(messages, floor);
-    const runs = archivableRuns(messages, floor, run => this.visibleRunSize(messages, run, floor), this.archivedThrough);
+    const runs = archivableRuns(messages, completed, run => this.visibleRunSize(messages, run, floor), this.archivedThrough);
     const settled = runs.filter(run => messages[run.start]!.timestamp <= this.archivedThrough);
-    if (settled.length === runs.length || cold || !harnessFlag("batchArchive")) return this.archiveAll(messages, runs);
+    if (settled.length === runs.length || cold || !harnessFlag("batchArchive")) return { messages: this.archiveAll(messages, runs) };
     const view = archivedView(messages, settled);
     const currentView = this.view(view, floor);
     let completedChars = 0;
@@ -655,12 +654,20 @@ export class ContextFit {
         completedChars += sizeOf(message);
       }
     }
-    const savedChars = sizeOfAll(currentView) - sizeOfAll(this.view(archivedView(messages, runs), floor));
+    const currentSize = sizeOfAll(currentView);
+    const allArchived = archivedView(messages, runs);
+    const allArchivedView = this.view(allArchived, floor);
+    const allArchivedSize = sizeOfAll(allArchivedView);
+    const savedChars = currentSize - allArchivedSize;
     const windowBudgetChars = model.contextWindow ? (model.contextWindow / this.tokensPerChar) / 2 : Infinity;
     const budgetChars = Math.min(COMPLETED_RUNS_ARCHIVE_AT_CHARS, windowBudgetChars);
     const minSavedChars = Math.min(COMPLETED_RUNS_MIN_SAVED_CHARS, budgetChars / 2);
 
-    return completedChars >= budgetChars && savedChars >= minSavedChars ? this.archiveAll(messages, runs) : view;
+    if (completedChars >= budgetChars && savedChars >= minSavedChars) {
+      this.archivedThrough = Math.max(this.archivedThrough, ...runs.map(run => messages[run.start]!.timestamp));
+      return { messages: allArchived, view: allArchivedView, size: allArchivedSize };
+    }
+    return { messages: view, view: currentView, size: currentSize };
   }
 
   fit(messages: readonly Message[], model: Model<Api>, floor: number, record?: (data: ContextFitRecord) => void, now = Date.now()): Message[] {
@@ -668,15 +675,16 @@ export class ContextFit {
     const raw = messages;
     this.lastMessages = raw;
     this.capNewResults(messages, this.limitChars(model));
-    messages = this.archive(messages, model, floor, now);
+    const archived = this.archive(messages, model, floor, now);
+    messages = archived.messages;
     if (record && messages !== raw) {
       const scopedChars = sizeOfAll(messages);
       const rawChars = sizeOfAll(raw);
       if (scopedChars < rawChars) record({ reason: "completed-runs", charsBefore: rawChars, charsAfter: scopedChars, limitChars: Math.round(this.limitChars(model)), window: model.contextWindow ?? 0, results: raw.filter((message, index) => message.role === "toolResult" && messages[index] !== message).length });
     }
     const limit = this.limitChars(model);
-    let view = this.view(messages, floor);
-    const before = sizeOfAll(view);
+    let view = archived.view ?? this.view(messages, floor);
+    const before = archived.size ?? sizeOfAll(view);
     // WHY: what cannot be elided (system prompt, user words) may sit above the target; without regrowth each request would elide again and lose the provider's prompt cache.
     if (Number.isFinite(limit) && before > Math.min(limit * MUST_SHRINK_AT, Math.max(limit * START_AT, this.shrunkTo + limit * REGROW_BEFORE_SHRINK))) {
       const results = this.shrink(messages, floor, limit);

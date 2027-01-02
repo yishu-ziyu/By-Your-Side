@@ -1,19 +1,109 @@
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { cleanHidden, HiddenCharacterFilter } from "../../../shared/hidden-characters.js";
+import { cleanHidden, hasHidden, HiddenCharacterFilter, withoutHidden } from "../../../shared/hidden-characters.js";
 
 type Content = AssistantMessage["content"][number];
 
+interface CleanTextState {
+  cleanLen: number;
+  seam: string;
+  dirty: boolean;
+}
+
+interface StreamCleanState {
+  filters: Map<number, HiddenCharacterFilter>;
+  textStates: Map<number, CleanTextState>;
+  dirtyToolIndices: Set<number>;
+  cleanObjects: WeakMap<object, Content>;
+}
+
+const SEAM_LEN = 16;
+
 function cleanContent(part: Content): Content {
-  return part.type === "text" || part.type === "toolCall" ? cleanHidden(part) : part;
+  if (part.type === "text") {
+    const text = withoutHidden(part.text);
+    return text === part.text ? part : { ...part, text };
+  }
+  return part.type === "toolCall" ? cleanHidden(part) : part;
 }
 
 export function cleanReply(reply: AssistantMessage): AssistantMessage {
-  const content = reply.content.map(cleanContent);
+  let changed = false;
+  const content = new Array<Content>(reply.content.length);
+  for (let i = 0; i < reply.content.length; i += 1) {
+    const part = reply.content[i]!;
+    const cleaned = cleanContent(part);
+    if (cleaned !== part) changed = true;
+    content[i] = cleaned;
+  }
 
-  return content.some((part, index) => part !== reply.content[index]) ? { ...reply, content } : reply;
+  return changed ? { ...reply, content } : reply;
 }
 
-function cleanEvent(event: AssistantMessageEvent, filters: Map<number, HiddenCharacterFilter>): AssistantMessageEvent {
+function cleanStreamTextPart(part: Extract<Content, { type: "text" }>, index: number, state: StreamCleanState): Content {
+  const raw = part.text;
+  const prev = state.textStates.get(index);
+  // WHY: avoid O(N^2) full-text regex scans across streaming deltas by verifying only the newly appended suffix when the prefix was already proven hidden-char-free.
+  if (prev && !prev.dirty && raw.length >= prev.cleanLen) {
+    const seamStart = Math.max(0, prev.cleanLen - SEAM_LEN);
+    if (raw.slice(seamStart, prev.cleanLen) === prev.seam) {
+      const added = raw.slice(prev.cleanLen);
+      if (!added || !hasHidden(added)) {
+        prev.cleanLen = raw.length;
+        prev.seam = raw.slice(Math.max(0, raw.length - SEAM_LEN));
+        return part;
+      }
+      prev.dirty = true;
+    }
+  }
+  if (!hasHidden(raw)) {
+    state.textStates.set(index, { cleanLen: raw.length, seam: raw.slice(Math.max(0, raw.length - SEAM_LEN)), dirty: false });
+    return part;
+  }
+  state.textStates.set(index, { cleanLen: 0, seam: "", dirty: true });
+  const text = withoutHidden(raw);
+  return text === raw ? part : { ...part, text };
+}
+
+function mayIntroduceJsonHidden(delta: string): boolean {
+  return delta.includes("\\") || hasHidden(delta);
+}
+
+function cleanStreamPartial(partial: AssistantMessage, event: Exclude<AssistantMessageEvent, { type: "done" | "error" }>, state: StreamCleanState): AssistantMessage {
+  if (event.type === "toolcall_delta" && mayIntroduceJsonHidden(event.delta)) {
+    state.dirtyToolIndices.add(event.contentIndex);
+  }
+  let changed = false;
+  let out: Content[] | null = null;
+  const list = partial.content;
+  for (let i = 0; i < list.length; i += 1) {
+    const part = list[i]!;
+    let cleaned: Content = part;
+    if (part.type === "text") {
+      cleaned = cleanStreamTextPart(part, i, state);
+    } else if (part.type === "toolCall") {
+      if (event.type === "toolcall_delta" && event.contentIndex === i && !state.dirtyToolIndices.has(i)) {
+        cleaned = part;
+      } else {
+        const cached = state.cleanObjects.get(part);
+        if (cached) {
+          cleaned = cached;
+        } else {
+          cleaned = cleanHidden(part);
+          if (cleaned !== part) state.dirtyToolIndices.add(i);
+          else if (event.type !== "toolcall_delta" || event.contentIndex !== i) state.cleanObjects.set(part, part);
+        }
+      }
+    }
+    if (cleaned !== part) {
+      if (!out) out = list.slice(0, i);
+      changed = true;
+    }
+    if (out) out.push(cleaned);
+  }
+  return changed && out ? { ...partial, content: out } : partial;
+}
+
+function cleanEvent(event: AssistantMessageEvent, state: StreamCleanState): AssistantMessageEvent {
   if (event.type === "done") {
     const message = cleanReply(event.message);
 
@@ -26,12 +116,15 @@ function cleanEvent(event: AssistantMessageEvent, filters: Map<number, HiddenCha
     return error === event.error ? event : { ...event, error };
   }
 
-  const partial = cleanReply(event.partial);
+  const partial = cleanStreamPartial(event.partial, event, state);
   let next = partial === event.partial ? event : { ...event, partial };
 
   if (next.type === "text_delta") {
-    const filter = filters.get(next.contentIndex) ?? new HiddenCharacterFilter();
-    filters.set(next.contentIndex, filter);
+    let filter = state.filters.get(next.contentIndex);
+    if (!filter) {
+      filter = new HiddenCharacterFilter();
+      state.filters.set(next.contentIndex, filter);
+    }
     const delta = filter.push(next.delta);
     if (delta !== next.delta) next = { ...next, delta };
   } else if (next.type === "text_end") {
@@ -47,10 +140,15 @@ function cleanEvent(event: AssistantMessageEvent, filters: Map<number, HiddenCha
 
 export function cleanReplyStream(source: AssistantMessageEventStream): AssistantMessageEventStream {
   const out = createAssistantMessageEventStream();
-  const filters = new Map<number, HiddenCharacterFilter>();
+  const state: StreamCleanState = {
+    filters: new Map(),
+    textStates: new Map(),
+    dirtyToolIndices: new Set(),
+    cleanObjects: new WeakMap(),
+  };
 
   void (async () => {
-    for await (const event of source) out.push(cleanEvent(event, filters));
+    for await (const event of source) out.push(cleanEvent(event, state));
     out.end();
   })();
 

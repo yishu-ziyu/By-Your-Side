@@ -2402,7 +2402,7 @@ return;}
       const freshMain = () => read("page_text", {tabId,max:PRE_OBSERVATION_MAIN_TEXT_MAX,siteView:"preview"});
       const [first, tree] = await Promise.all([
         freshMain().then(res => res ?? freshMain()),
-        this.reviewSource(context.url).reviewMemoTextRows ? null : read("snapshot", {tabId}),
+        this.reviewSource(context.url).reviewMemoTextRows ? null : read("snapshot", {tabId, includeTextEvidence: true}),
       ]);
       if (isEarlyNone()) return current() ? this.recordScopeNone(phase, tabId, startedAt, 0, null) : null;
       const treeUrl = typeof tree?.url === "string" ? tree.url : undefined;
@@ -2451,7 +2451,10 @@ return;}
       };
       if (defer) return defer(render);
       const observation = render();
-      await this.persistQuoteSources();
+      // WHY: quote sources are already in memory in this.quoteSources.records; enqueue IDB persistence in the background without delaying prompt submission.
+      void this.persistQuoteSources().catch(error => {
+        this.runTrace.record("pre_observation_source_error", { error: String(error).slice(0, 160) });
+      });
       return current() ? observation : null;
     } catch (error) {
       this.runTrace.record("pre_observation_failed", {
@@ -3675,6 +3678,16 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     return used > 0 && window && selected ? { kind: "context_usage", used, window, model: selected } : null;
   }
 
+  private publishStreamDeltaSources(parts: AssistantMessage["content"]): void {
+    if (!this.quoteSources.hasSources()) return;
+    let text = "";
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i]!;
+      if (part.type === "text") text = text === "" ? part.text : text + part.text;
+    }
+    if (text) this.publishQuoteSources(text);
+  }
+
   private subscribeEvents(): void {
     const session = this.session;
 
@@ -3702,8 +3715,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
           const ev = event.assistantMessageEvent;
 
           if (ev.type === "text_delta") {
-            const text = ev.partial.content.filter(part => part.type === "text").map(part => part.text).join("");
-            this.publishQuoteSources(text);
+            this.publishStreamDeltaSources(ev.partial.content);
             if (ev.delta.trim() && !this.explicitDelivery) this.deliveredResultThisRun = true;
             this.emitGatedUiEvent({ kind: "text_delta", delta: ev.delta });
           }
@@ -4181,7 +4193,10 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
   }
 
   private publishQuoteSources(text: string): void {
-    const sources = this.quoteSources.cited(text).filter(source => !this.sentQuoteSources.has(source.id) && this.readEvidence.permitsSource(source.from,source.text));
+    if (!this.quoteSources.hasSources()) return;
+    const cited = this.quoteSources.cited(text);
+    if (!cited.length) return;
+    const sources = cited.filter(source => !this.sentQuoteSources.has(source.id) && this.readEvidence.permitsSource(source.from,source.text));
     if (!sources.length) return;
     for (const source of sources) this.sentQuoteSources.add(source.id);
     this.callbacks.emit({ kind: "answer_sources", sources });
@@ -4195,7 +4210,13 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     this.readEvidence.independentRead(result.tabId,result.sourceUrl,result.text,result.position);
   }
 
+  private readonly collectedQuoteResults = new WeakSet<object>();
+
   private collectQuoteSources(name: string, result: unknown): void {
+    if (result && typeof result === "object") {
+      if (this.collectedQuoteResults.has(result)) return;
+      this.collectedQuoteResults.add(result);
+    }
     const details = result && typeof result === "object" && "details" in result ? result.details : result;
     if (["navigate", "tabs", "open_tab", "browser_run", "click"].includes(name)) {
       if (details && typeof details === "object" && "page" in details) this.collectQuoteSources("snapshot", details.page);
@@ -4213,16 +4234,27 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
   private async persistQuoteSources(): Promise<void> {
     const sources = this.quoteSources.takePending();
     if (!sources.length) return;
-    if (!this.session?.sessionManager) throw new Error("引用来源暂时无法保存");
-    await this.session.sessionManager.appendCustomEntry("sideagent-answer-sources-v1", sources);
-    this.quoteSources.committed(sources);
+    if (!this.session?.sessionManager) {
+      this.quoteSources.restorePending(sources);
+      throw new Error("引用来源暂时无法保存");
+    }
+    try {
+      await this.session.sessionManager.appendCustomEntry("sideagent-answer-sources-v1", sources);
+      this.quoteSources.committed(sources);
+    } catch (error) {
+      this.quoteSources.restorePending(sources);
+      throw error;
+    }
   }
 
   private async referenceReadResult(name: string, result: Awaited<ReturnType<ToolDefinition["execute"]>>): Promise<Awaited<ReturnType<ToolDefinition["execute"]>>> {
     if (!["read_element", "snapshot", "navigate", "tabs", "browser_run"].includes(name) || ("isError" in result && result.isError)) return result;
     this.collectQuoteSources(name, result);
     const content = result.content.map(part => part.type === "text" ? { ...part, text: this.quoteSources.mark(part.text) } : part);
-    await this.persistQuoteSources();
+    // WHY: live citation resolution and answer-check read in-memory records; defer IDB custom-entry persistence off the tool-to-next-model-call critical path (flushed before run end/sleep).
+    void this.persistQuoteSources().catch(error => {
+      this.runTrace.record("quote_source_persist_error", { error: String(error).slice(0, 160) });
+    });
     return { ...result, content };
   }
 

@@ -58,3 +58,19 @@ test("出错和中断照样传到，不会一直等", async () => {
   assert.equal(seen.length, 1);
   assert.equal(result.errorMessage, "503");
 });
+
+test("流式工具参数含 JSON 转义零宽字符时及时清洗，普通工具流式增量零拷贝直通", async () => {
+  const cleanPartial = message([{ type: "toolCall", id: "c1", name: "fill", arguments: { target: "@1", value: EMAIL } }]);
+  const cleanDelta: AssistantMessageEvent = { type: "toolcall_delta", contentIndex: 0, delta: '{"value":"smoke@example.com"}', partial: cleanPartial };
+  const { seen: cleanSeen } = await collect([cleanDelta, { type: "done", reason: "toolUse", message: cleanPartial }]);
+  assert.equal(cleanSeen[0], cleanDelta);
+
+  const dirtyPartial = message([{ type: "toolCall", id: "c2", name: "fill", arguments: { target: "@1", value: `sm${ZWSP}oke@example.com` } }]);
+  const { seen: dirtySeen, result: dirtyResult } = await collect([
+    { type: "toolcall_delta", contentIndex: 0, delta: '{"value":"sm\\u20', partial: message([{ type: "toolCall", id: "c2", name: "fill", arguments: {} }]) },
+    { type: "toolcall_delta", contentIndex: 0, delta: '0boke@example.com"}', partial: dirtyPartial },
+    { type: "done", reason: "toolUse", message: dirtyPartial },
+  ]);
+  assert.equal(JSON.stringify(dirtySeen).includes(ZWSP), false);
+  assert.deepEqual(dirtyResult.content, [{ type: "toolCall", id: "c2", name: "fill", arguments: { target: "@1", value: EMAIL } }]);
+});

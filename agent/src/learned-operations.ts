@@ -34,6 +34,8 @@ interface Stored {
 }
 
 export class LearnedOperationStore {
+  private cachedLoad: { raw: string; stored: Stored } | null = null;
+
   constructor(private readonly doc: DocumentPersistence) {}
 
   async list(): Promise<LearnedOperation[]> {
@@ -139,12 +141,22 @@ export class LearnedOperationStore {
   private async load(): Promise<Stored> {
     const raw = await this.doc.read();
     if (raw === null) return { operations: [], readOnly: false };
+    // WHY: memoize parsed and schema-validated operations by raw document string so per-turn and post-navigation site lookups skip JSON.parse + TypeBox validation.
+    if (this.cachedLoad?.raw === raw) {
+      return { operations: [...this.cachedLoad.stored.operations], readOnly: this.cachedLoad.stored.readOnly };
+    }
 
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (isLearnedOperationFile(parsed)) return { operations: parsed.operations, readOnly: false };
+      if (isLearnedOperationFile(parsed)) {
+        const stored: Stored = { operations: parsed.operations, readOnly: false };
+        this.cachedLoad = { raw, stored };
+        return { operations: [...stored.operations], readOnly: false };
+      }
     } catch {  }
 
+    const fallback: Stored = { operations: [], readOnly: true };
+    this.cachedLoad = { raw, stored: fallback };
     return { operations: [], readOnly: true };
   }
 }

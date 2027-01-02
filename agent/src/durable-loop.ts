@@ -97,7 +97,7 @@ export class DurableAgentLoop implements AgentLoop {
   private hookChain: Promise<void> = Promise.resolve();
   private pendingNext: CustomAppMessage[] = [];
   private queued: Array<{ id: SubmissionId; kind: "steer" | "followUp"; text: string }> = [];
-  private repeat = { call: "", result: "", count: 0 };
+  private repeat: { call: string; rawContent?: readonly (TextContent | ImageContent)[]; result?: string; count: number } = { call: "", count: 0 };
   private abortVersion = 0;
   private warming: AbortController | undefined;
   private modelCalledAt = 0;
@@ -118,6 +118,7 @@ export class DurableAgentLoop implements AgentLoop {
   private lastSeenEntryId = 0;
   private readonly toolCallArgs = new Map<string, Record<string, unknown>>();
   private runAborted = false;
+  private lastConfigured: { provider: string; modelId: string; level: string; instructions: string; activeKey: string } | null = null;
 
   readonly agent: AgentLoop["agent"];
 
@@ -307,6 +308,8 @@ export class DurableAgentLoop implements AgentLoop {
     this.messages = [];
     this.pendingNext = [];
     this.lastAssistant = undefined;
+    this.lastConfigured = null;
+    this.repeat = { call: "", count: 0 };
     this.toolCallArgs.clear();
     this.options.messages = undefined;
     void harness?.close(ctx);
@@ -403,7 +406,8 @@ export class DurableAgentLoop implements AgentLoop {
       // WHY: calls made in one reply are meant in that order. Side by side, 提交 was asked about and pressed while the field before it was still being typed. One call marked so puts its whole round in order; rounds that only look things up still run together.
       ...(tool.name === "fetch" || readsOnly(tool.name) ? {} : { executionMode: "sequential" as const }),
       execute: async (args, api, context) => {
-        await this.flushPersistence();
+        // WHY: only effectful tools require checkpoint durability before mutating external pages; pure read-only tools start immediately unless persistence has already faulted.
+        if (!readsOnly(tool.name) || this.options.persistence?.hasError()) await this.flushPersistence();
         const blocked = this.hooks.has("tool_call") ? await this.hooks.toolCall(tool.name, api.callId, args as HookArgs) : undefined;
         if (blocked?.block) {
           const content = [{ type: "text" as const, text: blocked.reason ?? "已阻止" }];
@@ -526,14 +530,24 @@ export class DurableAgentLoop implements AgentLoop {
   }
 
   private async configure(): Promise<void> {
+    if (!this.conversation) return;
     const level = this.options.effort?.(this.modelRef) ?? "off";
-    const offered = this.durableTools.filter(tool => this.active.includes(tool.name));
-    await this.conversation?.configure({
+    const activeKey = this.active.join("\0");
+    const prev = this.lastConfigured;
+    // WHY: skip redundant pi-durable AgentDoc OPFS transactions and observer notifications when model, effort, instructions, and active tools are unchanged.
+    if (prev && prev.provider === this.modelRef.provider && prev.modelId === this.modelRef.id
+      && prev.level === level && prev.instructions === this.systemPrompt && prev.activeKey === activeKey) {
+      return;
+    }
+    const activeSet = new Set(this.active);
+    const offered = this.durableTools.filter(tool => activeSet.has(tool.name));
+    await this.conversation.configure({
       model: { provider: this.modelRef.provider, modelId: this.modelRef.id },
       thinkingLevel: level,
       instructions: this.systemPrompt,
       tools: offered,
     }, ctx);
+    this.lastConfigured = { provider: this.modelRef.provider, modelId: this.modelRef.id, level, instructions: this.systemPrompt, activeKey };
   }
 
   async replaceHistory(turns: readonly HistoryMessage[], windowStart?: import("../../shared/protocol.js").HistoryBoundary): Promise<void> {
@@ -824,22 +838,30 @@ export class DurableAgentLoop implements AgentLoop {
   private async onViewChange(before: ConversationView, after: ConversationView): Promise<void> {
     const was = (before.docs["pi.live"] ?? {}) as LiveState;
     const now = (after.docs["pi.live"] ?? {}) as LiveState;
-    const added = after.entries.filter(entry => entry.id > this.lastSeenEntryId);
+    const lastEntry = after.entries.at(-1);
+    const added = !lastEntry || lastEntry.id <= this.lastSeenEntryId
+      ? NO_ENTRIES
+      : entriesAddedAfter(after.entries, this.lastSeenEntryId);
     if (added.length) {
       this.lastSeenEntryId = added.at(-1)!.id;
       this.recordToolArgs(added);
     }
     this.onLiveProgress(was, now);
-    await this.onEntriesAndTools(was, now, added);
+    if (added.length || (was.tools?.length ?? 0) > 0 || (now.tools?.length ?? 0) > 0) {
+      await this.onEntriesAndTools(was, now, added);
+    }
     await this.onRunTransition(was, now);
   }
 
   private onLiveProgress(was: LiveState, now: LiveState): void {
-    const slotsBefore = new Map((was.tools ?? []).map(slot => [slot.callId, slot]));
-    const slots = now.tools ?? [];
-    for (const slot of slots) {
-      if (slot.status === "running" && slotsBefore.get(slot.callId)?.status !== "running") {
-        this.emit({ type: "tool_execution_start", toolCallId: slot.callId, toolName: slot.name, args: this.toolCallArgs.get(slot.callId) ?? {} });
+    const wasTools = was.tools;
+    const slots = now.tools;
+    const slotsBefore = slots?.length && wasTools?.length ? new Map(wasTools.map(slot => [slot.callId, slot])) : null;
+    if (slots?.length) {
+      for (const slot of slots) {
+        if (slot.status === "running" && slotsBefore?.get(slot.callId)?.status !== "running") {
+          this.emit({ type: "tool_execution_start", toolCallId: slot.callId, toolName: slot.name, args: this.toolCallArgs.get(slot.callId) ?? {} });
+        }
       }
     }
     const partialBefore = was.generation?.message as AssistantMessage | undefined;
@@ -853,10 +875,12 @@ export class DurableAgentLoop implements AgentLoop {
       this.emitUnsent(partial);
       this.emitToolCallDeltas(partialBefore, partial);
     }
-    for (const slot of slots) {
-      const previous = slotsBefore.get(slot.callId);
-      if (slot.status === "running" && previous?.status === "running" && slot.details !== previous.details) {
-        this.emit({ type: "tool_execution_update", toolCallId: slot.callId, toolName: slot.name, args: {}, partialResult: { details: slot.details ?? null } });
+    if (slots?.length && slotsBefore) {
+      for (const slot of slots) {
+        const previous = slotsBefore.get(slot.callId);
+        if (slot.status === "running" && previous?.status === "running" && slot.details !== previous.details) {
+          this.emit({ type: "tool_execution_update", toolCallId: slot.callId, toolName: slot.name, args: {}, partialResult: { details: slot.details ?? null } });
+        }
       }
     }
     if (now.generation?.retry !== undefined && was.generation?.retry === undefined) {
@@ -915,6 +939,7 @@ export class DurableAgentLoop implements AgentLoop {
     }
     if (runBefore !== undefined && !sameRun) {
       if (now.runFailure?.reason === "aborted") this.runAborted = true;
+      this.repeat = { call: "", count: 0 };
       this.toolCallArgs.clear();
       await this.onRunEnd();
     }
@@ -950,11 +975,12 @@ export class DurableAgentLoop implements AgentLoop {
     let text = "";
     let thinking = "";
     for (const block of message.content) {
-      if (block.type === "text") text += block.text;
-      else if (block.type === "thinking") thinking += block.thinking;
+      if (block.type === "text") text = text === "" ? block.text : text + block.text;
+      else if (block.type === "thinking") thinking = thinking === "" ? block.thinking : thinking + block.thinking;
     }
-    const textDelta = text.startsWith(this.streamedText) ? text.slice(this.streamedText.length) : text;
-    const thinkingDelta = thinking.startsWith(this.streamedThinking) ? thinking.slice(this.streamedThinking.length) : thinking;
+    if (text === this.streamedText && thinking === this.streamedThinking) return;
+    const textDelta = text === this.streamedText ? "" : (text.length >= this.streamedText.length && text.startsWith(this.streamedText) ? text.slice(this.streamedText.length) : text);
+    const thinkingDelta = thinking === this.streamedThinking ? "" : (thinking.length >= this.streamedThinking.length && thinking.startsWith(this.streamedThinking) ? thinking.slice(this.streamedThinking.length) : thinking);
     this.streamedText = text;
     this.streamedThinking = thinking;
     if (thinkingDelta) this.emit({ type: "message_update", message, assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: thinkingDelta, partial: message } });
@@ -1005,10 +1031,17 @@ export class DurableAgentLoop implements AgentLoop {
   }
 
   private noteRepeat(name: string, args: unknown, content: readonly (TextContent | ImageContent)[]): string | null {
+    // WHY: skip canonicalizing arguments and normalizing multi-48KB tool outputs on untracked tools, and defer output string normalization until consecutive identical calls actually occur.
+    if (!REPEAT_TRACKED_TOOLS.has(name) || !hasRepeatText(content)) { this.repeat = { call: "", count: 0 }; return null; }
     const call = `${name} ${canonicalValue(args)}`;
-    const result = content.map(part => (part.type === "text" ? part.text : "")).join("\n").replace(/\s+/g, " ").trim();
-    if (!REPEAT_TRACKED_TOOLS.has(name) || !result) { this.repeat = { call: "", result: "", count: 0 }; return null; }
-    const same = call === this.repeat.call && result === this.repeat.result;
+    if (call !== this.repeat.call) {
+      this.repeat = { call, rawContent: content, count: 1 };
+      return null;
+    }
+    const prevResult = this.repeat.result ?? (this.repeat.rawContent ? normalizeRepeatText(this.repeat.rawContent) : "");
+    const result = normalizeRepeatText(content);
+    if (!result) { this.repeat = { call: "", count: 0 }; return null; }
+    const same = result === prevResult;
     this.repeat = { call, result, count: same ? this.repeat.count + 1 : 1 };
     return this.repeat.count >= REPEAT_NOTE_AT ? `[框架说明] 这是连续第 ${this.repeat.count} 次同样的调用，结果没有变化。如果在等页面变化，先等待再读（例如 browser.sleep 或 wait_for）；否则请换一种做法。` : null;
   }
@@ -1033,8 +1066,27 @@ export class DurableAgentLoop implements AgentLoop {
   }
 }
 
+const NO_ENTRIES: readonly EntryRecord[] = [];
+
+function entriesAddedAfter(entries: readonly EntryRecord[], lastSeenId: number): EntryRecord[] {
+  let index = entries.length;
+  while (index > 0 && entries[index - 1]!.id > lastSeenId) index -= 1;
+  return index === entries.length ? [] : entries.slice(index);
+}
+
 export function customText(content: CustomAppMessage["content"]): string {
   return typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text : "").join("");
+}
+
+function hasRepeatText(content: readonly (TextContent | ImageContent)[]): boolean {
+  for (const part of content) {
+    if (part.type === "text" && /\S/.test(part.text)) return true;
+  }
+  return false;
+}
+
+function normalizeRepeatText(content: readonly (TextContent | ImageContent)[]): string {
+  return content.map(part => (part.type === "text" ? part.text : "")).join("\n").replace(/\s+/g, " ").trim();
 }
 
 function restoreCustomEntry(entry: EntryRecord): CustomAppMessage | null {
