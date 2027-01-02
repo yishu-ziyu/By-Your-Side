@@ -19,7 +19,6 @@ interface StreamTextScan {
 }
 
 const streamTranscriptCache = new WeakMap<AssistantMessage, StreamTextScan>();
-const streamDeliveryCache = new WeakMap<object, StreamTextScan>();
 
 function hasStreamingToolText(text: string, state: StreamTextScan, delta?: string): boolean {
   if (!state.hasOpener) {
@@ -280,17 +279,7 @@ function printedDelivery(message: AssistantMessage, streaming: boolean): boolean
     if (part.type !== "toolCall" || part.name !== "send_user_message") continue;
     const content = part.arguments?.content;
     if (typeof content !== "string" || !content) continue;
-    if (!streaming) {
-      if (toolText(content, false)) return true;
-      continue;
-    }
-    let state = streamDeliveryCache.get(part);
-    if (!state) {
-      state = { lastRef: "", checkedLen: 0, seam: "", hasOpener: false };
-      streamDeliveryCache.set(part, state);
-    }
-    const delta = content.length >= state.checkedLen ? content.slice(state.checkedLen) : undefined;
-    if (hasStreamingToolText(content, state, delta)) return true;
+    if (toolText(content, streaming)) return true;
   }
   return false;
 }

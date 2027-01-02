@@ -73,4 +73,27 @@ test("流式工具参数含 JSON 转义零宽字符时及时清洗，普通工�
   ]);
   assert.equal(JSON.stringify(dirtySeen).includes(ZWSP), false);
   assert.deepEqual(dirtyResult.content, [{ type: "toolCall", id: "c2", name: "fill", arguments: { target: "@1", value: EMAIL } }]);
+
+  const sharedBlock: Extract<AssistantMessage["content"][number], { type: "toolCall" }> = {
+    type: "toolCall",
+    id: "c3",
+    name: "send_user_message",
+    arguments: {},
+  };
+  const inPlacePartial = message([sharedBlock]);
+  const inPlaceSource = createAssistantMessageEventStream();
+  const inPlaceOut = cleanReplyStream(inPlaceSource);
+  const inPlaceSeen: AssistantMessageEvent[] = [];
+  const drainPromise = (async () => {
+    for await (const ev of inPlaceOut) inPlaceSeen.push(ev);
+  })();
+  inPlaceSource.push({ type: "toolcall_start", contentIndex: 0, partial: inPlacePartial });
+  await Promise.resolve();
+  sharedBlock.arguments = { kind: "ack", content: `sm${ZWSP}oke@example.com` };
+  inPlaceSource.push({ type: "toolcall_delta", contentIndex: 0, delta: '{"kind":"ack","content":"sm\\u200boke@example.com"}', partial: inPlacePartial });
+  await Promise.resolve();
+  inPlaceSource.push({ type: "done", reason: "toolUse", message: inPlacePartial });
+  inPlaceSource.end();
+  await drainPromise;
+  assert.equal(JSON.stringify(inPlaceSeen).includes(ZWSP), false, "in-place mutated toolCall block after toolcall_start must be cleaned on delta");
 });

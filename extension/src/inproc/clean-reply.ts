@@ -14,8 +14,6 @@ interface CleanTextState {
 interface StreamCleanState {
   filters: Map<number, HiddenCharacterFilter>;
   textStates: Map<number, CleanTextState>;
-  dirtyToolIndices: Set<number>;
-  cleanObjects: WeakMap<object, Content>;
 }
 
 const SEAM_LEN = 16;
@@ -84,18 +82,11 @@ function cleanStreamTextPart(
   return text === raw ? part : { ...part, text };
 }
 
-function mayIntroduceJsonHidden(delta: string): boolean {
-  return delta.includes("\\") || hasHidden(delta);
-}
-
 function cleanStreamPartial(partial: AssistantMessage, event: Exclude<AssistantMessageEvent, { type: "done" | "error" }>, state: StreamCleanState): AssistantMessage {
   if (event.type === "start") {
     state.textStates.clear();
-    state.dirtyToolIndices.clear();
   } else if (event.type === "text_start") {
     state.textStates.delete(event.contentIndex);
-  } else if (event.type === "toolcall_delta" && mayIntroduceJsonHidden(event.delta)) {
-    state.dirtyToolIndices.add(event.contentIndex);
   }
   let changed = false;
   let out: Content[] | null = null;
@@ -106,18 +97,7 @@ function cleanStreamPartial(partial: AssistantMessage, event: Exclude<AssistantM
     if (part.type === "text") {
       cleaned = cleanStreamTextPart(part, i, event, state);
     } else if (part.type === "toolCall") {
-      if (event.type === "toolcall_delta" && event.contentIndex === i && !state.dirtyToolIndices.has(i)) {
-        cleaned = part;
-      } else {
-        const cached = state.cleanObjects.get(part);
-        if (cached) {
-          cleaned = cached;
-        } else {
-          cleaned = cleanHidden(part);
-          if (cleaned !== part) state.dirtyToolIndices.add(i);
-          else if (event.type !== "toolcall_delta" || event.contentIndex !== i) state.cleanObjects.set(part, part);
-        }
-      }
+      cleaned = cleanHidden(part);
     }
     if (cleaned !== part) {
       if (!out) out = list.slice(0, i);
@@ -168,8 +148,6 @@ export function cleanReplyStream(source: AssistantMessageEventStream): Assistant
   const state: StreamCleanState = {
     filters: new Map(),
     textStates: new Map(),
-    dirtyToolIndices: new Set(),
-    cleanObjects: new WeakMap(),
   };
 
   void (async () => {
