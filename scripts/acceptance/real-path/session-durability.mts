@@ -77,13 +77,31 @@ async function send(text:string,marker:string){await rp.focusForTyping(panel,'#i
 
 return !s.busy&&s.text?.includes(marker)?s:undefined;},60000,marker);await sleep(500);}
 
+const isThumb=(src:string|undefined)=>typeof src==='string'&&src.startsWith('data:image/')&&src.length<64*1024;
+const readExpandedImage=()=>until(async()=>await rp.evaluate(panel,`(async()=>{
+ const img=document.querySelector('.artifact-card[data-kind="image"] .artifact-preview');
+ if(!img||!img.src.startsWith('blob:')||!img.complete||img.naturalWidth===0)return null;
+ const buf=await (await fetch(img.src)).arrayBuffer();
+ const digest=await crypto.subtle.digest('SHA-256',buf);
+ const hex=[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');
+ const head=[...new Uint8Array(buf.slice(0,4))].map(b=>b.toString(16).padStart(2,'0')).join('');
+ return {bytes:buf.byteLength,sha256:hex,head,height:img.getBoundingClientRect().height};
+})()`),10000,'展开后加载原图') as Promise<{bytes:number;sha256:string;head:string;height:number}>;
+
 try{
  await recoveryStage('initial-panel-ready', open);await configureViaSettings(rp,panel,{providerId:'custom',modelId:'demo-model',credential:{type:'api_key',key:'test-key'}},{baseUrl:model.baseUrl});
  logs=await watchInproc(rp,rp.extensionId);
  const work=await rp.cdp.send('Target.createTarget',{url:`http://127.0.0.1:${siteAddress(site).port}`});await rp.cdp.send('Target.activateTarget',{targetId:work.targetId});await sleep(500);
  await send(`保存恢复材料。当前任务代号是${code}。CSV内容必须原样保存。`,'材料已保存');
- const before=await state();await rp.screenshot(panel,join(out,'before.png'));evidence.before=before;
- assert.ok(before.cards.some(c=>c.image?.length>256*1024),'真实大图覆盖历史预算边界');
+ // WHY: 折叠态卡片只挂轻量 WebP 缩略图，完整大图经 IDB Blob 在展开和下载时按需加载。
+ const before=await until(async()=>{const s=await state();return s.cards.some((c:{image?:string})=>isThumb(c.image))?s:undefined;},10000,'截图缩略图就绪');
+ await rp.screenshot(panel,join(out,'before.png'));evidence.before=before;
+ await rp.click(panel,'.artifact-card[data-kind="image"] .artifact-preview-toggle');
+ const beforeImage=await readExpandedImage();
+ assert.ok(beforeImage.bytes>256*1024&&beforeImage.head==='89504e47','真实大图覆盖历史预算边界');
+ await rp.click(panel,'.artifact-card[data-kind="image"] .artifact-preview-toggle');
+ await until(async()=>(await state()).cards.some((c:{image?:string})=>isThumb(c.image))||undefined,5000,'收起回到缩略图');
+ evidence.beforeImage=beforeImage;
  evidence.historyBefore=await rp.evaluate(panel,`chrome.storage.local.get(null).then(v=>Object.fromEntries(Object.entries(v).filter(([k])=>k.startsWith("history:")).map(([k,v])=>[k,{bytes:JSON.stringify(v).length,items:v.entries?.map(e=>({seq:e.seq,kind:e.item.kind,event:e.item.msg?.event?.kind,bytes:JSON.stringify(e).length,text:e.item.text?.slice(0,100)}))}])))`);
 
  await recoveryStage('browser-restart', () => rp.restart());
@@ -93,15 +111,21 @@ try{
  const after=await recoveryStage('image-restored', () => until(async()=>{
   const snapshot=await state();
   const file=snapshot.cards.some(c=>c.name==='resume.csv' && c.deleted!=='true');
-  return file && snapshot.cards.some(c=>c.image?.length>256*1024) ? snapshot : undefined;
+  return file && snapshot.cards.some(c=>isThumb(c.image)) ? snapshot : undefined;
  },30000,"原 CSV 文件卡片与大图恢复"));
  evidence.after=after;await rp.screenshot(panel,join(out,'after.png'));
  assert.ok(after.text.includes(code),'大图不挤掉旧文字');
  const compact=await rp.evaluate(panel,`(()=>{const card=document.querySelector('.artifact-card[data-kind="image"]'),img=card.querySelector('img'),input=document.querySelector('#input');return {imageHeight:img.getBoundingClientRect().height,cardHeight:card.getBoundingClientRect().height,bottom:card.getBoundingClientRect().bottom,inputTop:input.getBoundingClientRect().top};})()`);
  assert.ok(compact.imageHeight<=48,'默认缩略图不占满消息区');assert.ok(compact.bottom<compact.inputTop,'图片名称和操作在输入框上方');evidence.compactCard=compact;
  const noModelBefore=requests.length;await rp.click(panel,'.artifact-card[data-kind="image"] .artifact-preview-toggle');
- const expanded=await rp.evaluate(panel,`document.querySelector('.artifact-preview').getBoundingClientRect().height`);assert.ok(expanded>48,'展开可核对原图');await rp.screenshot(panel,join(out,'expanded.png'));
- await rp.click(panel,'.artifact-card[data-kind="image"] .artifact-preview-toggle');assert.equal(requests.length,noModelBefore,'展开不调用模型');await rp.screenshot(panel,join(out,'compact.png'));
+ const expandedImage=await readExpandedImage();
+ assert.ok(expandedImage.height>48,'展开可核对原图');
+ assert.equal(expandedImage.bytes,beforeImage.bytes,'重启后展开原图字节一致');
+ assert.equal(expandedImage.sha256,beforeImage.sha256,'重启后展开原图校验一致');
+ await rp.screenshot(panel,join(out,'expanded.png'));
+ await rp.click(panel,'.artifact-card[data-kind="image"] .artifact-preview-toggle');
+ await until(async()=>(await state()).cards.some((c:{image?:string})=>isThumb(c.image))||undefined,5000,'收起后恢复缩略图');
+ assert.equal(requests.length,noModelBefore,'展开不调用模型');await rp.screenshot(panel,join(out,'compact.png'));
  const offset=requests.length;await send('恢复核对：读取resume.csv，并按原任务代号核对。','恢复核对完毕');
  const main=requests.slice(offset).filter(r=>r.tools?.length);assert.ok(main.some(r=>JSON.stringify(r.messages).includes(code)),'重启后模型收到原随机代号');assert.ok(main.some(r=>JSON.stringify(r.messages).includes(csv.replace(/\n/g,'\\n'))),'模型get收到原CSV');
  await rp.click(panel,'.artifact-card[data-filename="resume.csv"] .artifact-open');const viewer=await until(async()=>(await rp.targets()).find(t=>t.url.includes('/artifact-viewer.html')),10000,'旧文件打开');const vs=await rp.attach(viewer.targetId);await until(async()=>(await rp.evaluate(vs,'document.body?.innerText ?? ""')).includes(code),10000,'查看页原文');
@@ -133,7 +157,8 @@ try{
  const image=after.cards.find(c=>c.image);
  assert.ok(image?.name&&image.image);
  const png=await download(image.name);
- assert.deepEqual(png,Buffer.from(image.image.split(',')[1],'base64'));
+ assert.equal(png.length,beforeImage.bytes,'下载原图大小一致');
+ assert.equal(createHash('sha256').update(png).digest('hex'),beforeImage.sha256,'下载原图内容一致');
  evidence.imageSha256=createHash('sha256').update(png).digest('hex');
  evidence.csvSha256=createHash('sha256').update(bytes).digest('hex');
  const originalId=String(await rp.evaluate(panel,'chrome.storage.local.get("selectedConversationId").then(v=>v.selectedConversationId ?? "default")'));
