@@ -133,6 +133,7 @@ export class IncrementalBlockFreezer {
   private lastSource = "";
   private scanCursor = 0;
   private scanMode: ScanMode = "markdown";
+  private scanHead = "";
   private scanSeam = "";
   private tailRefChecked = 0;
   private tailHasRef = false;
@@ -147,6 +148,7 @@ export class IncrementalBlockFreezer {
   private resetTailScan(at: number): void {
     this.scanCursor = at;
     this.scanMode = "markdown";
+    this.scanHead = "";
     this.scanSeam = "";
     this.tailRefChecked = at;
     this.tailHasRef = false;
@@ -174,7 +176,9 @@ export class IncrementalBlockFreezer {
     } else if (
       this.scanCursor > this.frozenEnd &&
       (source.length < this.scanCursor ||
-        source.slice(Math.max(this.frozenEnd, this.scanCursor - RESUME_SEAM_LEN), this.scanCursor) !== this.scanSeam)
+        source.slice(this.frozenEnd, Math.min(this.scanCursor, this.frozenEnd + RESUME_SEAM_LEN)) !== this.scanHead ||
+        source.slice(Math.max(this.frozenEnd, this.scanCursor - RESUME_SEAM_LEN), this.scanCursor) !== this.scanSeam ||
+        (final && !source.startsWith(this.lastSource.slice(this.frozenEnd, this.scanCursor), this.frozenEnd)))
     ) {
       this.resetTailScan(this.frozenEnd);
     }
@@ -331,6 +335,7 @@ export class IncrementalBlockFreezer {
 
     this.scanCursor = Math.max(blockStart, i);
     this.scanMode = mode;
+    this.scanHead = source.slice(blockStart, Math.min(this.scanCursor, blockStart + RESUME_SEAM_LEN));
     this.scanSeam = source.slice(Math.max(blockStart, this.scanCursor - RESUME_SEAM_LEN), this.scanCursor);
 
     return out;

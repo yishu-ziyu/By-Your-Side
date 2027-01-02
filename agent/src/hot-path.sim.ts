@@ -240,4 +240,13 @@ test("AnswerSources.cited skips prefix rescans while citation-free and resolves 
   const resolved = sources.cited(stream);
   assert.equal(resolved.length, 1);
   assert.equal(resolved[0]!.id, id);
+
+  const sharedTail = "——以上数据均来自年度公开报告摘要，请按需核对。";
+  const firstAnswer = `第一段不含任何引用标签的说明文字，用来填充前缀长度一致${sharedTail}`;
+  assert.deepEqual(sources.cited(firstAnswer), []);
+  const replacementWithEarlyCite = `年度营收增长 42%<cite source="${id}" anchor="年度营收增长 42%"/>补齐长度${sharedTail}`;
+  assert.ok(replacementWithEarlyCite.length >= firstAnswer.length);
+  const replacementResolved = sources.cited(replacementWithEarlyCite);
+  assert.equal(replacementResolved.length, 1);
+  assert.equal(replacementResolved[0]!.id, id);
 });

@@ -4,6 +4,8 @@ import { cleanHidden, hasHidden, HiddenCharacterFilter, withoutHidden } from "..
 type Content = AssistantMessage["content"][number];
 
 interface CleanTextState {
+  partRef: Content;
+  lastRaw: string;
   cleanLen: number;
   seam: string;
   dirty: boolean;
@@ -39,15 +41,27 @@ export function cleanReply(reply: AssistantMessage): AssistantMessage {
   return changed ? { ...reply, content } : reply;
 }
 
-function cleanStreamTextPart(part: Extract<Content, { type: "text" }>, index: number, state: StreamCleanState): Content {
+function cleanStreamTextPart(
+  part: Extract<Content, { type: "text" }>,
+  index: number,
+  event: Exclude<AssistantMessageEvent, { type: "done" | "error" }>,
+  state: StreamCleanState,
+): Content {
   const raw = part.text;
   const prev = state.textStates.get(index);
-  // WHY: avoid O(N^2) full-text regex scans across streaming deltas by verifying only the newly appended suffix when the prefix was already proven hidden-char-free.
-  if (prev && !prev.dirty && raw.length >= prev.cleanLen) {
-    const seamStart = Math.max(0, prev.cleanLen - SEAM_LEN);
-    if (raw.slice(seamStart, prev.cleanLen) === prev.seam) {
-      const added = raw.slice(prev.cleanLen);
-      if (!added || !hasHidden(added)) {
+  // WHY: avoid O(N^2) full-text scans and V8 ConsString flattening across streaming deltas by verifying exact delta append at the active contentIndex (or object identity on inactive blocks), while done/error always run full cleanReply.
+  if (prev && !prev.dirty) {
+    if (raw === prev.lastRaw) return part;
+    if (event.type !== "text_delta" || event.contentIndex !== index) {
+      if (prev.partRef === part && raw.length === prev.cleanLen) return part;
+    } else if (
+      raw.length === prev.cleanLen + event.delta.length &&
+      raw.slice(prev.cleanLen) === event.delta &&
+      raw.slice(Math.max(0, prev.cleanLen - SEAM_LEN), prev.cleanLen) === prev.seam
+    ) {
+      if (!event.delta || !hasHidden(event.delta)) {
+        prev.partRef = part;
+        prev.lastRaw = raw;
         prev.cleanLen = raw.length;
         prev.seam = raw.slice(Math.max(0, raw.length - SEAM_LEN));
         return part;
@@ -56,10 +70,16 @@ function cleanStreamTextPart(part: Extract<Content, { type: "text" }>, index: nu
     }
   }
   if (!hasHidden(raw)) {
-    state.textStates.set(index, { cleanLen: raw.length, seam: raw.slice(Math.max(0, raw.length - SEAM_LEN)), dirty: false });
+    state.textStates.set(index, {
+      partRef: part,
+      lastRaw: raw,
+      cleanLen: raw.length,
+      seam: raw.slice(Math.max(0, raw.length - SEAM_LEN)),
+      dirty: false,
+    });
     return part;
   }
-  state.textStates.set(index, { cleanLen: 0, seam: "", dirty: true });
+  state.textStates.set(index, { partRef: part, lastRaw: "", cleanLen: 0, seam: "", dirty: true });
   const text = withoutHidden(raw);
   return text === raw ? part : { ...part, text };
 }
@@ -69,7 +89,12 @@ function mayIntroduceJsonHidden(delta: string): boolean {
 }
 
 function cleanStreamPartial(partial: AssistantMessage, event: Exclude<AssistantMessageEvent, { type: "done" | "error" }>, state: StreamCleanState): AssistantMessage {
-  if (event.type === "toolcall_delta" && mayIntroduceJsonHidden(event.delta)) {
+  if (event.type === "start") {
+    state.textStates.clear();
+    state.dirtyToolIndices.clear();
+  } else if (event.type === "text_start") {
+    state.textStates.delete(event.contentIndex);
+  } else if (event.type === "toolcall_delta" && mayIntroduceJsonHidden(event.delta)) {
     state.dirtyToolIndices.add(event.contentIndex);
   }
   let changed = false;
@@ -79,7 +104,7 @@ function cleanStreamPartial(partial: AssistantMessage, event: Exclude<AssistantM
     const part = list[i]!;
     let cleaned: Content = part;
     if (part.type === "text") {
-      cleaned = cleanStreamTextPart(part, i, state);
+      cleaned = cleanStreamTextPart(part, i, event, state);
     } else if (part.type === "toolCall") {
       if (event.type === "toolcall_delta" && event.contentIndex === i && !state.dirtyToolIndices.has(i)) {
         cleaned = part;

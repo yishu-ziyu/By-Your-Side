@@ -113,8 +113,6 @@ export class AnswerSources {
   private lastCitedPlainProse = false;
   private lastCitedScanFrom = 0;
   private lastCitedIds = new Set<string>();
-  private lastNoCiteLen = 0;
-  private lastNoCiteSeam = '';
 
   set archive(lookup: (id: string) => AnswerSource | undefined) {
     this.records.archive = lookup;
@@ -327,25 +325,7 @@ export class AnswerSources {
   }
 
   cited(text: string): AnswerSource[] {
-    if (!text || !this.hasSources()) return [];
-    // WHY: skip rescanning the entire growing prefix for "<cite" on every streaming token when the prefix was already verified citation-free.
-    if (this.lastNoCiteLen > 0 && text.length >= this.lastNoCiteLen) {
-      const seamStart = Math.max(0, this.lastNoCiteLen - 16);
-      if (text.slice(seamStart, this.lastNoCiteLen) === this.lastNoCiteSeam) {
-        if (text.indexOf('<cite', Math.max(0, this.lastNoCiteLen - 4)) < 0) {
-          this.lastNoCiteLen = text.length;
-          this.lastNoCiteSeam = text.slice(Math.max(0, text.length - 16));
-          return [];
-        }
-      }
-    }
-    if (text.indexOf('<cite') < 0) {
-      this.lastNoCiteLen = text.length;
-      this.lastNoCiteSeam = text.slice(Math.max(0, text.length - 16));
-      return [];
-    }
-    this.lastNoCiteLen = 0;
-    this.lastNoCiteSeam = '';
+    if (!text || !this.hasSources() || !text.includes('<cite')) return [];
     const version = this.records.version;
     const isExtension = version === this.lastCitedVersion
       && (!this.lastCitedHasMiss || !this.records.archive)

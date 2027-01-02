@@ -3678,8 +3678,24 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     return used > 0 && window && selected ? { kind: "context_usage", used, window, model: selected } : null;
   }
 
-  private publishStreamDeltaSources(parts: AssistantMessage["content"]): void {
+  private streamCiteDetected = false;
+  private streamCiteTail = "";
+
+  private resetStreamCiteProbe(): void {
+    this.streamCiteDetected = false;
+    this.streamCiteTail = "";
+  }
+
+  private publishStreamDeltaSources(parts: AssistantMessage["content"], delta: string): void {
     if (!this.quoteSources.hasSources()) return;
+    if (!this.streamCiteDetected) {
+      const probe = this.streamCiteTail + delta;
+      if (!probe.includes("<cite")) {
+        this.streamCiteTail = probe.slice(-4);
+        return;
+      }
+      this.streamCiteDetected = true;
+    }
     let text = "";
     for (let i = 0; i < parts.length; i += 1) {
       const part = parts[i]!;
@@ -3700,7 +3716,10 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
       switch (event.type) {
         case "message_start": {
-          if (event.message.role === "assistant") this.sentQuoteSources.clear();
+          if (event.message.role === "assistant") {
+            this.sentQuoteSources.clear();
+            this.resetStreamCiteProbe();
+          }
           if (event.message.role === "user") {
             const content = event.message.content;
             const text = typeof content === "string" ? content : content.filter(p => p.type === "text").map(p => p.text).join("\n");
@@ -3715,7 +3734,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
           const ev = event.assistantMessageEvent;
 
           if (ev.type === "text_delta") {
-            this.publishStreamDeltaSources(ev.partial.content);
+            this.publishStreamDeltaSources(ev.partial.content, ev.delta);
             if (ev.delta.trim() && !this.explicitDelivery) this.deliveredResultThisRun = true;
             this.emitGatedUiEvent({ kind: "text_delta", delta: ev.delta });
           }

@@ -12,6 +12,7 @@ const TRANSCRIPT = /^\[Called tool [\w.:-]+ with\s*\{/;
 const OMITTED = "[Previous assistant output contained a tool transcript in prose. That text executed nothing.]";
 
 interface StreamTextScan {
+  lastRef: string;
   checkedLen: number;
   seam: string;
   hasOpener: boolean;
@@ -20,28 +21,34 @@ interface StreamTextScan {
 const streamTranscriptCache = new WeakMap<AssistantMessage, StreamTextScan>();
 const streamDeliveryCache = new WeakMap<object, StreamTextScan>();
 
-function hasStreamingToolText(text: string, state: StreamTextScan): boolean {
-  if (!state.hasOpener && text.length >= state.checkedLen) {
-    const seamStart = Math.max(0, state.checkedLen - STREAM_SEAM_LEN);
-    if (state.checkedLen === 0 || text.slice(seamStart, state.checkedLen) === state.seam) {
-      // WHY: once a prefix is proven free of CALL_OPENERS, a newly completed opener can only overlap the last MAX_CALL_OPENER_LEN - 1 characters.
-      const windowStart = Math.max(0, state.checkedLen - (MAX_CALL_OPENER_LEN - 1));
-      const hasBracketOrAngle = text.indexOf("[", windowStart) >= 0 || text.indexOf("<", windowStart) >= 0;
-      if (hasBracketOrAngle && CALL_OPENERS.some(tag => text.indexOf(tag, windowStart) >= 0)) {
+function hasStreamingToolText(text: string, state: StreamTextScan, delta?: string): boolean {
+  if (!state.hasOpener) {
+    if (delta === undefined && state.checkedLen > 0 && text === state.lastRef) {
+      return hasTrailingPartialOpener(text);
+    }
+    if (
+      delta !== undefined &&
+      text.length === state.checkedLen + delta.length &&
+      text.slice(state.checkedLen) === delta &&
+      (state.checkedLen === 0 || text.slice(Math.max(0, state.checkedLen - STREAM_SEAM_LEN), state.checkedLen) === state.seam)
+    ) {
+      // WHY: slice only the rightmost overlap window so V8 never flattens the growing ConsString on every token, while done/error always run full uncached toolText.
+      const window = text.slice(Math.max(0, state.checkedLen - (MAX_CALL_OPENER_LEN - 1)));
+      const hasBracketOrAngle = window.includes("[") || window.includes("<");
+      if (hasBracketOrAngle && CALL_OPENERS.some(tag => window.includes(tag))) {
         state.hasOpener = true;
       } else {
+        state.lastRef = text;
         state.checkedLen = text.length;
         state.seam = text.slice(Math.max(0, text.length - STREAM_SEAM_LEN));
-        const lastNl = text.lastIndexOf("\n");
-        const tail = (lastNl >= 0 ? text.slice(lastNl + 1) : text).trimStart();
-        if (!tail || (tail[0] !== "[" && tail[0] !== "<")) return false;
-        if (!CALL_OPENERS.some(tag => tag.startsWith(tail))) return false;
+        if (!hasTrailingPartialOpener(window)) return false;
         return toolText(text, true);
       }
     }
   }
   const hit = toolText(text, true);
   if (!hit && !CALL_OPENERS.some(tag => text.includes(tag))) {
+    state.lastRef = text;
     state.checkedLen = text.length;
     state.seam = text.slice(Math.max(0, text.length - STREAM_SEAM_LEN));
     state.hasOpener = false;
@@ -49,6 +56,13 @@ function hasStreamingToolText(text: string, state: StreamTextScan): boolean {
     state.hasOpener = true;
   }
   return hit;
+}
+
+function hasTrailingPartialOpener(tailWindow: string): boolean {
+  const lastNl = tailWindow.lastIndexOf("\n");
+  const tail = (lastNl >= 0 ? tailWindow.slice(lastNl + 1) : tailWindow).trimStart();
+  if (!tail || (tail[0] !== "[" && tail[0] !== "<")) return false;
+  return CALL_OPENERS.some(tag => tag.startsWith(tail));
 }
 
 export function toolText(text: string, streaming = false): boolean {
@@ -86,16 +100,16 @@ function messageTextOnly(message: AssistantMessage): string {
   return text;
 }
 
-function transcript(message: AssistantMessage, streaming = false): boolean {
+function transcript(message: AssistantMessage, streaming = false, delta?: string): boolean {
   const text = messageTextOnly(message);
   if (!text) return false;
   if (!streaming) return toolText(text, false);
   let state = streamTranscriptCache.get(message);
   if (!state) {
-    state = { checkedLen: 0, seam: "", hasOpener: false };
+    state = { lastRef: "", checkedLen: 0, seam: "", hasOpener: false };
     streamTranscriptCache.set(message, state);
   }
-  return hasStreamingToolText(text, state);
+  return hasStreamingToolText(text, state, delta);
 }
 
 // WHY: 旧的回答也可能被复制到框架生成的会话摘要中。只改模型看见的投影，不动用户、网页、工具结果和原始存档。
@@ -239,8 +253,10 @@ export function acceptTurn(event: AssistantMessageEvent, repairing: boolean): As
     return repairing || transcript(event.error, true) ? { ...event, error: { ...event.error, content: [] } } : event;
   }
   if (event.type !== "done") {
+    if (event.type === "start" || event.type === "text_start") streamTranscriptCache.delete(event.partial);
+    const textDelta = event.type === "text_delta" ? event.delta : undefined;
     // WHY: 供应商会复用并继续写入同一个 partial。冻结已放行的文本，避免后面的片段绕过检查。
-    if (repairing || transcript(event.partial, true) || printedDelivery(event.partial, true)) return;
+    if (repairing || transcript(event.partial, true, textDelta) || printedDelivery(event.partial, true)) return;
     const content = event.partial.content.map(part => part.type === "text" ? { ...part } : part);
     return { ...event, partial: { ...event.partial, content } };
   }
@@ -270,10 +286,11 @@ function printedDelivery(message: AssistantMessage, streaming: boolean): boolean
     }
     let state = streamDeliveryCache.get(part);
     if (!state) {
-      state = { checkedLen: 0, seam: "", hasOpener: false };
+      state = { lastRef: "", checkedLen: 0, seam: "", hasOpener: false };
       streamDeliveryCache.set(part, state);
     }
-    if (hasStreamingToolText(content, state)) return true;
+    const delta = content.length >= state.checkedLen ? content.slice(state.checkedLen) : undefined;
+    if (hasStreamingToolText(content, state, delta)) return true;
   }
   return false;
 }
