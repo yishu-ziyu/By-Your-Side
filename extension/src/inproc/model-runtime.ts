@@ -15,7 +15,7 @@ import {
   BROWSER_OAUTH, COMMANDCODE_BASE_URL, COMMANDCODE_FALLBACK, COMMANDCODE_PRICES, DEFAULT_MODELS, FEATURED_PROVIDERS, fetchCommandCodeModels, HIDDEN_MODELS, LOGIN_LABELS, NEEDS_EXTRA_CONFIG, OPENDESIGN_MODELS, OWN_MODEL_LIST, PROBE_TIMEOUT_MS, RETIRED_JEV_PROVIDER, STEPFUN_MODELS, STEPFUN_STEP_PLAN_BASE_URL, unpackProviderCatalog,
   type CommandCodeListing, type ProviderChoice,
 } from "../shared/provider-catalog.js";
-import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
+import { FIXED_THINKING_LEVELS, hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { servedModelId } from "../../../shared/retired-models.js";
 import { gatedCall, gatedStream, ProviderGate, type QueuePurpose } from "./provider-gate.js";
 import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, OPENDESIGN_BASE_URL, OPENDESIGN_PROVIDER_ID, readCustomCatalog, resolveOpenDesignListings, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
@@ -250,12 +250,15 @@ function resolvedCompatMaxTokens(providerId: string, contextWindow: number, cata
 function openAICompatible(id: string, name: string, baseUrl: string, listings: readonly (string | CustomCatalogModel)[]): CompatibleProvider {
   const models = listings.map((listing): Model<"openai-completions"> => {
     const { id: modelId, name: catalogName, contextWindow, maxTokens: catalogMaxTokens, images, reasoning: catalogReasoning, thinking } = (typeof listing === "string" ? { id: listing } : listing) as CustomCatalogModel;
-    const qwenTemplate = id === CUSTOM_PROVIDER_ID && !thinking?.length && isCustomQwenThinkingModel(modelId);
-    const reasoning = qwenTemplate || catalogReasoning === true || !!thinking?.some((level) => LISTED_THINKING_LEVELS.includes(level));
-    const thinkingLevelMap = thinking?.length ? listedThinkingMap(thinking) : qwenTemplate ? QWEN_CHAT_TEMPLATE_LEVELS : undefined;
+    const hasListedLevels = Boolean(thinking?.some((level) => LISTED_THINKING_LEVELS.includes(level)));
+    const fixedThinking = !hasListedLevels && Array.isArray(thinking) && catalogReasoning === true;
+    const qwenTemplate = id === CUSTOM_PROVIDER_ID && !Array.isArray(thinking) && isCustomQwenThinkingModel(modelId);
+    const reasoning = qwenTemplate || catalogReasoning === true || hasListedLevels;
+    const thinkingLevelMap = hasListedLevels ? listedThinkingMap(thinking!) : fixedThinking ? FIXED_THINKING_LEVELS : qwenTemplate ? QWEN_CHAT_TEMPLATE_LEVELS : undefined;
+    const compat = qwenTemplate ? { thinkingFormat: "qwen-chat-template" as const } : fixedThinking ? { supportsReasoningEffort: false } : undefined;
     const base = withMeasuredCapability({
       id: modelId, name: catalogName || modelId, api: "openai-completions", provider: id, baseUrl,
-      reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}), ...(qwenTemplate ? { compat: { thinkingFormat: "qwen-chat-template" as const } } : {}),
+      reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}), ...(compat ? { compat } : {}),
       input: images ? ["text", "image"] : ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: contextWindow ?? 128_000, maxTokens: COMPAT_DEFAULT_MAX_TOKENS,
     });
 

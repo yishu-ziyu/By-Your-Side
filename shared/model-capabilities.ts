@@ -1,16 +1,41 @@
 import type { Api, Model, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 
 const EXTENDED_THINKING_LEVELS: readonly ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const BINARY_ON_ORDER: readonly ModelThinkingLevel[] = ["high", "medium", "low", "minimal", "xhigh", "max"];
+
+function binaryThinkingState<TApi extends Api>(model: Model<TApi>): { binary: boolean; canTurnOff: boolean } {
+  if (model.api !== "openai-completions" || !model.compat || typeof model.compat !== "object") {
+    return { binary: false, canTurnOff: true };
+  }
+  const compat = model.compat as {
+    supportsReasoningEffort?: boolean;
+    thinkingFormat?: string;
+    thinkingTokenBudgetField?: string;
+    chatTemplateKwargs?: unknown;
+    chatTemplateArgs?: unknown;
+  };
+  if (compat.supportsReasoningEffort !== false || compat.thinkingTokenBudgetField || compat.chatTemplateKwargs || compat.chatTemplateArgs) {
+    return { binary: false, canTurnOff: true };
+  }
+  return { binary: true, canTurnOff: Boolean(compat.thinkingFormat) };
+}
 
 function supportedThinkingLevels<TApi extends Api>(model: Model<TApi>): ModelThinkingLevel[] {
   if (!model.reasoning) return ["off"];
 
-  return EXTENDED_THINKING_LEVELS.filter((level) => {
+  const raw = EXTENDED_THINKING_LEVELS.filter((level) => {
     const mapped = model.thinkingLevelMap?.[level];
     if (mapped === null) return false;
     if (level === "xhigh" || level === "max") return mapped !== undefined;
     return true;
   });
+  const { binary, canTurnOff } = binaryThinkingState(model);
+  if (!binary) return raw;
+  const onLevel = BINARY_ON_ORDER.find((level) => raw.includes(level));
+  return [
+    ...(canTurnOff && raw.includes("off") ? ["off" as const] : []),
+    ...(onLevel ? [onLevel] : []),
+  ];
 }
 
 interface MeasuredCapability {
@@ -117,6 +142,10 @@ interface ThinkingProfile {
   image: boolean;
   start?: ModelThinkingLevel;
 }
+
+export const FIXED_THINKING_LEVELS: ThinkingLevelMap = {
+  off: null, minimal: null, low: null, medium: null, xhigh: null, max: null,
+};
 
 export const QWEN_CHAT_TEMPLATE_LEVELS: ThinkingLevelMap = {
   minimal: null, low: null, high: null, xhigh: null, max: null,

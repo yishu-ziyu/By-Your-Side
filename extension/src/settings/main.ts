@@ -986,6 +986,8 @@ async function runProbe(): Promise<ProbeOk | ProbeFail> {
     await probe.credentials.load(targetCredential ? { [value.config.provider]: targetCredential } : {});
     if (value.config.provider === "openai-codex") await probe.applyCodexCatalog(codexCatalog);
     if (value.config.provider === ANTIGRAVITY_ID) probe.applyAntigravityCatalog(antigravityCatalog);
+    if (value.config.provider === CUSTOM_PROVIDER_ID) probe.applyCustomCatalog(customCatalog);
+    if (value.config.provider === OPENDESIGN_PROVIDER_ID) probe.applyOpenDesignCatalog(opendesignCatalog);
     probe.applyLiveModels(liveModels);
     await probeModel(probe, value.config, AbortSignal.any([timeout, cancel.signal]));
 

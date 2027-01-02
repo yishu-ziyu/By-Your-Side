@@ -872,3 +872,66 @@ test("model-runtime reportCall 在 model_call 上准确写入细分 abortReason�
     { job: "side_ok", outcome: "ok" },
   ]);
 });
+
+test("不支持 reasoning_effort 的内置模型与显式空档位自定义模型不生成伪多档滑块，且轻量目录与运行时全量一致", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const { createSettingsCatalog, NEEDS_EXTRA_CONFIG, RETIRED_JEV_PROVIDER } = await import("../shared/provider-catalog.js");
+  const { classifyFastModel } = await import("../settings/model-roles.js");
+  const { builtinProviders } = await import("@earendil-works/pi-ai/providers/all");
+
+  const runtime = createModelRuntime(() => {});
+  await runtime.ensureProviders(["kimi-coding", "moonshotai", "nvidia", "qwen-token-plan-individual"]);
+
+  const kimiHighspeed = runtime.resolveModel({ provider: "kimi-coding", modelId: "kimi-for-coding-highspeed" });
+  assert.deepEqual(thinkingProfile(kimiHighspeed).levels, ["high"]);
+  assert.equal(classifyFastModel(kimiHighspeed), "slow");
+
+  const kimiK26 = runtime.resolveModel({ provider: "moonshotai", modelId: "kimi-k2.6" });
+  assert.deepEqual(thinkingProfile(kimiK26).levels, ["off", "high"]);
+  assert.equal(classifyFastModel(kimiK26), "fast");
+
+  const nemotron = runtime.resolveModel({ provider: "nvidia", modelId: "nvidia/nemotron-3-ultra-550b-a55b" });
+  assert.deepEqual(thinkingProfile(nemotron).levels, ["high"]);
+  assert.equal(classifyFastModel(nemotron), "slow");
+
+  const qwenBudget = runtime.resolveModel({ provider: "qwen-token-plan-individual", modelId: "qwen3.6-flash" });
+  assert.ok(thinkingProfile(qwenBudget).levels.length >= 4, "带 thinkingTokenBudgetField 的模型保留多档预算调节");
+
+  const baseUrl = "http://127.0.0.1:3425/v1";
+  const fixedCustom = customCatalogListing({
+    id: "trae-cn/mimo-v2.6-pro-max",
+    reasoning: true,
+    reasoning_levels: [],
+  })!;
+  const unstatedCustom = customCatalogListing({
+    id: "openrouter/deepseek-r1",
+    reasoning: true,
+  })!;
+  assert.deepEqual(fixedCustom.thinking, []);
+  assert.equal(unstatedCustom.thinking, undefined);
+
+  const customCatalog = { baseUrl, models: [fixedCustom, unstatedCustom] };
+  runtime.applyCustomCatalog(customCatalog);
+  const catalog = createSettingsCatalog();
+  catalog.applyCustomCatalog(customCatalog);
+
+  const rtFixed = runtime.resolveModel({ provider: "custom", modelId: "trae-cn/mimo-v2.6-pro-max", baseUrl });
+  const scFixed = catalog.resolveCapabilityModel({ provider: "custom", modelId: "trae-cn/mimo-v2.6-pro-max", baseUrl })!;
+  assert.deepEqual(thinkingProfile(rtFixed).levels, ["high"]);
+  assert.deepEqual(thinkingProfile(scFixed).levels, ["high"]);
+  assert.equal(classifyFastModel(rtFixed), "slow");
+  assert.equal(classifyFastModel(scFixed), "slow");
+
+  const rtUnstated = runtime.resolveModel({ provider: "custom", modelId: "openrouter/deepseek-r1", baseUrl });
+  assert.ok(thinkingProfile(rtUnstated).levels.length >= 3, "未提供档位列表的通用兼容模型仍允许常规档位");
+
+  for (const p of builtinProviders()) {
+    if (NEEDS_EXTRA_CONFIG.has(p.id) || p.id === RETIRED_JEV_PROVIDER) continue;
+    for (const m of p.getModels()) {
+      const scModel = catalog.resolveCapabilityModel({ provider: p.id, modelId: m.id });
+      assert.ok(scModel, `${p.id}/${m.id} should resolve in SettingsCatalog`);
+      assert.equal(classifyFastModel(scModel), classifyFastModel(m), `${p.id}/${m.id} fast classification parity`);
+      assert.equal(thinkingProfile(scModel).image, thinkingProfile(m).image, `${p.id}/${m.id} image parity`);
+    }
+  }
+});
